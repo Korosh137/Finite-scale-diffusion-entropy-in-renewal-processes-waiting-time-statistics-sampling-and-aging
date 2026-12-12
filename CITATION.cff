@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the accompanying manuscript."
+title: "Finite-scale diffusion entropy in renewal processes: waiting-time statistics, sampling, and aging"
+type: software
+version: "V77"
+authors:
+  - family-names: Mahmoodi
+    given-names: Korosh
+    email: korosh.mahmoodi@gmail.com
+  - family-names: Kerick
+    given-names: Scott
+  - family-names: Franaszczuk
+    given-names: Piotr J.

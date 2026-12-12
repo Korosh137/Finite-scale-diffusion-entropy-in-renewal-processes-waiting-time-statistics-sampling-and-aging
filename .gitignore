@@ -1,0 +1,11 @@
+# Generated MATLAB results and local files
+*.asv
+*.mat
+*.fig
+*.mex*
+DEA_Renewal_V77_full_*/
+DEA_Renewal_V77_pilot_*/
+DEA_Renewal_V77_full_*.zip
+DEA_Renewal_V77_pilot_*.zip
+.DS_Store
+Thumbs.db
