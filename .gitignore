@@ -9,3 +9,13 @@ DEA_Renewal_V77_full_*.zip
 DEA_Renewal_V77_pilot_*.zip
 .DS_Store
 Thumbs.db
+
+# Current output prefixes
+DEA_Renewal_V79_full_*/
+DEA_Renewal_V79_pilot_*/
+DEA_Renewal_V79_full_*.zip
+DEA_Renewal_V79_pilot_*.zip
+DEA_Renewal_V80_full_*/
+DEA_Renewal_V80_pilot_*/
+DEA_Renewal_V80_full_*.zip
+DEA_Renewal_V80_pilot_*.zip

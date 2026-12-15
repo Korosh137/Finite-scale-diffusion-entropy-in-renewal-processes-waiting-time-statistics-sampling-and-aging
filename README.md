@@ -1,69 +1,103 @@
 # Finite-scale diffusion entropy in renewal processes
 
-MATLAB code accompanying *Finite-scale diffusion entropy in renewal processes: waiting-time statistics, sampling, and aging*, by Korosh Mahmoodi, Scott Kerick and Piotr J. Franaszczuk.
+MATLAB code for *Finite-scale diffusion entropy in renewal processes: waiting-time statistics, sampling, and aging*, by Korosh Mahmoodi, Scott Kerick and Piotr J. Franaszczuk.
 
 Correspondence: korosh.mahmoodi@gmail.com
 
-## Requirements
+## Running the code
 
-- MATLAB R2020b or later (the minimum version has not been independently tested).
-- Parallel Computing Toolbox is optional. The code attempts to use four workers when starting a new pool and falls back to serial execution if pool initialization fails.
-- A writable Downloads directory and sufficient RAM and disk space. The full run includes records of up to 20 million samples and large FFTs.
+Extract the repository and open its folder in MATLAB. The only source file needed is `DEA_Renewal.m`; all other functions used for the experiments are defined within it. No experimental data, previous run files or separate MDEA function are needed.
 
-## Running the experiments
+Use a recent MATLAB release. R2020b or later was the original target, but the minimum supported release has not been independently tested. The code uses tables, tiled layouts, shared legends, `exportgraphics` and FFTs. Parallel Computing Toolbox is optional: independent jobs can run in parallel, using up to four workers when the code starts its own pool. If pool initialization fails, the calculations fall back to serial execution.
 
-Place `DEA_Renewal_V77.m` on the MATLAB path. For a reduced-size test:
+A writable Downloads directory, sufficient memory and free disk space are needed. The largest records contain 20 million time steps and the renewal calculations use large FFTs. The full run may take a considerable amount of time. The previous completed run occupied about 332 MiB before compression (182 MiB as a ZIP); allow additional space while the program is running.
 
-```matlab
-DEA_Renewal_V77('pilot')
-```
-
-For the paper's full experimental configuration:
+For a smaller test of the workflow:
 
 ```matlab
-DEA_Renewal_V77('full')
+DEA_Renewal('pilot',346597863)
 ```
 
-No external data or previous results are required. Each invocation starts a new run. The pilot uses reduced settings and is not intended to reproduce the paper's numerical results. The graphical progress indicator reports approximate completion and remaining time.
+The pilot reduces the record lengths, number of realizations, and selected theory settings. Its results should not be compared directly with the published numbers.
 
-## Methods
+For the full configuration used in the manuscript, use the master seed recorded in the archived full run:
 
-The input consists of synthetic renewal events, not continuous signals. The code compares four sampling conventions:
+```matlab
+DEA_Renewal('full',346597863)
+```
+
+This seed was recovered from the saved `master_seed.mat`. Individual simulation jobs use seeds derived from the master seed. For a new independent run, omit the seed:
+
+```matlab
+DEA_Renewal('full')
+```
+
+Every invocation starts from scratch and records the seed used. The same seed and configuration reproduce the random inputs; small differences in floating-point results or figure rendering may occur across MATLAB releases and platforms. A progress window reports the stages, elapsed time and estimated time remaining.
+
+## What the code measures
+
+The simulations start from a renewal at time zero. For the shifted discrete power law, gap probabilities are proportional to `(tau+q)^(-mu)`. In the matched-tail family, only the probabilities for waiting times below 32 are redistributed by default; their total probability is fixed and the tail is unchanged. Additional body boundaries of 16, 64 and 128 are tested in the deterministic analysis. The terminal incomplete waiting time contributes to the observation interval but is excluded from complete-gap statistics.
+
+The diffusion-entropy estimator uses the displacement of a cumulative trajectory over a window (t,t+ell]. The four sampling methods are:
 
 | Method | Window starts | Zero displacements |
 | --- | --- | --- |
-| A | All valid times | Retained |
-| B | All valid times | Removed |
-| C | Renewal events | Retained |
-| D | Renewal events | Removed |
+| A | All valid time indices | Retained |
+| B | All valid time indices | Removed |
+| C | Observed renewal events (excluding the initial renewal) | Retained |
+| D | Observed renewal events (excluding the initial renewal) | Removed |
 
-Methods 1–4 in the output correspond to A–D for counting trajectories; 5–8 correspond to the same conventions for symmetric unit jumps. Entropy and lag logarithms use base 10. The primary regression uses unique geometric lags with ratio 1.2, nominal bounds 20–1000 samples (21 actual lags, 22–850 in full mode). Other summaries use the mean local slope or fractional-index fit; these are distinct estimators.
+Methods 1–4 in the output are A–D for the counting trajectory. Methods 5–8 are the same four conventions for symmetric unit jumps. With symmetric jumps, zero displacement can also arise through cancellation. The events in these tests are known, so stripe-crossing detection is not performed.
 
-The main function runs the sampling and record-length controls (`runStage3`), matched-tail and jump-rule controls (`runStage4`), renewal convolutions (`exactRenewal`), sensitivity and benchmark checks (`runFinalChecks`), fitting robustness (`runFitRobustness`), and long-record aging and crossover diagnostics (`runV7`). `MDEAp` implements the event-based entropy estimator; stripe detection is outside the scope of this code.
+Entropy and lag logarithms use base 10. The manuscript's primary fitted slope uses unique integer lags generated with geometric ratio 1.2 and nominal bounds 20–1000 (21 actual lags from 22 to 850). The mean of local slopes and the fractional-index regression are reported separately, since they need not agree with the primary-grid regression. The CSV files retain the actual lags and valid sample counts.
 
-## Output
+## Where to find the calculations
 
-A uniquely named run directory and ZIP archive are written to Downloads.
+| Function | Purpose |
+| --- | --- |
+| `runStage3`, `runStage4` | Monte Carlo sampling, cutoff, matched-tail, record-length and diffusion-rule comparisons. |
+| `generate_v3`, `generate_v4`, `drawGaps_v4` | Generate renewal events and complete waiting times. |
+| `MDEAp_v3`, `MDEAp` | Calculate entropy, zero probabilities and local and fitted slope summaries. |
+| `gapPMF`, `exactRenewal`, `responsePMF` | Waiting-time law, fresh and aged count distributions, and differentiation of count probabilities. |
+| `runFinalChecks`, `runFitRobustness` | Analytical benchmarks, finite differences, sensitivity to body boundary and fitting grid, and short-record aging. |
+| `runV7`, `renewalInverse` | Long-record pooled Method A entropy and FFT inversion of the renewal generating function. |
+| `runV78` | Finite-grid and large-lag diagnostics, record-level uncertainty and entropy-bias controls. |
+| `runAgingRefined79`, `runGeneral79`, `runCritical79` | Conditional-entropy and cumulative renewal-mass approximations, including the crossover at mu=2. |
+| `collectManuscriptFigures` | Collect figures under their final manuscript names. |
+
+## Output files
+
+Each run writes a new directory and ZIP archive to the user's Downloads folder. The original output prefix is retained:
+
+```text
+DEA_Renewal_V79_full_<timestamp>_<master seed>/
+DEA_Renewal_V79_full_<timestamp>_<master seed>.zip
+```
+
+Pilot runs have `pilot` in place of `full`. The historical V79 output prefix is retained so that the run directory names remain consistent with earlier results. Each run also saves a runnable copy of `DEA_Renewal.m` inside the results directory.
+
+Start with **`ManuscriptFigures/`** for the paper: this folder contains the 24 generated manuscript figures, in PDF, JPEG, PNG and editable MATLAB FIG formats. The raster images are exported at 600 dpi. The included manifest maps their names to the original publication exports. The generated figures cover Fig. 1–8, Figs. S1–S11 and S13–S17. Fig. S12 is reproduced artwork from Mahmoodi et al., *Scientific Reports* **13**, 11433 (2023), doi:10.1038/s41598-023-38622-8; it is not generated by the code.
 
 | Path | Contents |
 | --- | --- |
-| `master_seed.mat` | Master random seed |
-| `sourceV3/`, `sourceV4/` | Simulation configurations, seeds, summaries, curves and diagnostic figures |
-| `theory.mat`, `theory_curves.csv`, `theory_jobs.csv` | Deterministic renewal results and condition definitions |
-| `theory_vs_MC.csv` | Common-lag theory and simulation comparisons |
-| `FinalChecks/` | Benchmarks, sensitivity, fitting robustness and short-record aging |
-| `V7Theory/` | Long-record pooled entropy, slopes and large-lag sign diagnostics |
-| `Publication/Main/` | Figures 1–7 |
-| `Publication/Supplementary/` | Figures S1–S9 and S11–S12 |
-| `Publication/Tables/` | Primary-grid numerical tables |
-| `Publication/figure_manifest.csv` | Mapping between generated and manuscript figure names |
+| `master_seed.mat` | Master seed used for the run. |
+| `sourceV3/`, `sourceV4/` | Job configurations, per-job seeds, Monte Carlo summaries, curves and diagnostics. |
+| `theory.mat`, `theory_jobs.csv`, `theory_curves.csv` | Deterministic renewal calculations. |
+| `theory_vs_MC.csv` | Theory–simulation comparisons at common lags. |
+| `FinalChecks/` | Exact-count benchmarks, differential sensitivity, fitting robustness and short-record aging. |
+| `V7Theory/` | Long-record pooled entropy, individual slopes and large-lag sign checks. |
+| `V78Theory/` | Table II uncertainty, finite-mean theory, entropy bias and finite-grid diagnostics. |
+| `AgingRefined/` | Refined Method A entropy, nonzero probability and conditional-count approximations. |
+| `AgingGeneralization/` | Aging calculations across infinite- and finite-mean laws. |
+| `AgingCriticalCrossover/` | Numerical transform inversion and crossover results near mu=2. |
+| `Publication/Main/`, `Publication/Supplementary/` | All 28 publication/diagnostic figures under their internal names. |
+| `Publication/Tables/` | Primary-grid sensitivity, contrasts, reversal counts, validation and lag list. |
+| `ManuscriptFigures/figure_manifest.csv` | Mapping from internal figure names to the 24 paper figure names. |
 
-Figures are exported as vector PDF, 600-dpi PNG and JPEG, and editable MATLAB FIG files. Figure S10 is a reproduced illustration from Mahmoodi et al., Scientific Reports 13, 11433 (2023), doi:10.1038/s41598-023-38622-8; it is not generated by this program.
+The principal numerical checks are in `FinalChecks/benchmarks.csv`, `Publication/Tables/primary_sensitivity.csv` and `Publication/Tables/primary_theory_validation.csv`. For independent-record uncertainty, see `V78Theory/tableII_uncertainty.csv`. The aging prediction tables and slope comparisons are in the three aging folders. The final archive is created after the program checks the publication manifest and all four required figure formats.
 
-## Reproducibility and interpretation
+Keep in mind that the entropy of the expected pooled histogram and the mean entropy of individual records are different quantities. The former bounds the latter by concavity, but the fitted slopes need not obey the same ordering. The large-lag correction and sign tests included in the diagnostic folders are checks of approximations rather than additional exact predictions.
 
-The program records its master seed and per-job seeds, but deliberately chooses a new master seed on every invocation. Monte Carlo results therefore vary between runs. The existing entry point does not accept a fixed seed argument. Deterministic renewal calculations are independent of these random draws, subject to numerical precision. The code checks probability normalization and includes independent count-distribution benchmarks. The pooled-histogram entropy is an upper bound on expected individual-record entropy, not an exact prediction of it; the large-lag sign test is a diagnostic of a heuristic, not a proof.
+## Citation and license
 
-## Citation and reuse
-
-Please cite the accompanying manuscript when using these results. Publication DOI and repository release information can be added when available. No software license is asserted in this package; confirm institutional release and licensing requirements before public distribution.
+Please cite the accompanying manuscript when using the code or results. The author information is also provided in `CITATION.cff`. See the existing `LICENSE` file for the repository's MIT license.

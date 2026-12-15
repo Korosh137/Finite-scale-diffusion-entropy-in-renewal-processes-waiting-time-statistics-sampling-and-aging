@@ -1,13 +1,20 @@
-function DEA_Renewal_V77(mode)
-    % Reproduce the renewal-process DEA experiments and publication figures.
-    % Each run starts from new random seeds and writes to a separate output folder.
+function DEA_Renewal(mode,master)
+    % Run the renewal-process experiments and export the paper's figures.
+    % Usage: DEA_Renewal('full',346597863) repeats the archived paper run.
+    % Use 'pilot' for a reduced-size test. Omitting master selects a new random seed.
+    % No input data or previous results are needed. See README.md for the output folders.
     if nargin<1,
         mode='full';
     end
-    rng('shuffle');
-    master=randi(1000000000);
+    if nargin<2 || isempty(master)
+        rng('shuffle');
+        master=randi(1000000000);
+    end
+    validateattributes(master,{'numeric'},{'scalar','integer','>=',1,'<=',1000000000});
     rng(master,'twister');
+    % Check the requested mode and figure mappings before starting the calculations.
     assert(ismember(mode,{'pilot','full'}));
+    validatePublicationMaps79();
     home=getenv('USERPROFILE');
     if isempty(home),
         home=getenv('HOME');
@@ -16,7 +23,8 @@ function DEA_Renewal_V77(mode)
     if ~isfolder(dest),
         mkdir(dest);
     end
-    root=fullfile(dest,sprintf('DEA_Renewal_V77_%s_%s_%d',mode,datestr(now,'yyyymmdd_HHMMSS_FFF'),master));
+    % The V79 output directory prefix is retained as in earlier runs.
+    root=fullfile(dest,sprintf('DEA_Renewal_V79_%s_%s_%d',mode,datestr(now,'yyyymmdd_HHMMSS_FFF'),master));
     assert(~isfolder(root),'Run folder already exists');
     mkdir(root);
     save(fullfile(root,'master_seed.mat'),'master');
@@ -28,6 +36,7 @@ function DEA_Renewal_V77(mode)
     if strcmp(mode,'pilot'),
         L=512;
     end
+    % Each job specifies the gap exponent, deformation, family and upper cutoff.
     J=struct('mu',{},'q',{},'family',{},'cut',{});
     theoryCut=250000;
     if strcmp(mode,'pilot'),
@@ -43,6 +52,7 @@ function DEA_Renewal_V77(mode)
         end,
     end
 
+    % Ages are measured from a renewal at time zero; ell contains integer window lengths.
     ages=[0 100 1000 10000];
     if strcmp(mode,'pilot'),
         ages=[0 100 1000];
@@ -61,10 +71,11 @@ function DEA_Renewal_V77(mode)
     phaseStart=tic;
     phaseInitial=0;
     try,
-        wb=waitbar(0,'V7: Monte Carlo');
+        wb=waitbar(0,'Renewal DEA: Monte Carlo');
     catch,
     end
     cleanup=onCleanup(@()closeBar(wb)); %#ok<NASGU>
+    % The two Monte Carlo stages use different seed ranges and save their own raw results.
     for v=3:4
         dest=fullfile(root,sprintf('sourceV%d',v));
         if ~isfolder(dest),
@@ -88,6 +99,7 @@ function DEA_Renewal_V77(mode)
     tick('Monte Carlo loading and self-test');
     R=cell(numel(J),1);
     pending=1:numel(J);
+    % Run the deterministic renewal calculation independently for each waiting-time law.
     base=0;
     show('Starting fresh theory');
     useParallel=false;
@@ -135,7 +147,7 @@ function DEA_Renewal_V77(mode)
         mainCut=10000;
         plotNs=[5e4 1e5 2e5];
     end
-    % Exact predictions versus V4 event-anchored data, matched at common lags.
+    % Compare the exact fresh-renewal entropy with Method C on the lags present in both data sets.
     V=cell(numel(J),1);
     for k=1:numel(J),
         j=J(k);
@@ -150,13 +162,14 @@ function DEA_Renewal_V77(mode)
         V{k}=table(repmat(k,numel(x),1),x,s,sd,n,pred,s-pred,'VariableNames',{'Job','Ell','MC','SD','ValidN','Theory','Residual'});
     end
     VV=vertcat(V{:});
+    % SD describes variation across records. SE describes uncertainty in the sample mean.
     VV.SE=VV.SD./sqrt(VV.ValidN);
     VV.SE(VV.ValidN<2)=NaN;
     VV.ResidualOverSE=VV.Residual./VV.SE;
     VV.ResidualOverSE(VV.SE<=0)=NaN;
     writetable(VV,fullfile(root,'theory_vs_MC.csv'));
     tick('Theory export');
-    % Main publication figures, using results generated in this execution.
+    % Generate the diagnostic figures first; the publication maps below assign their final names.
     f=panel(1,2);
     nexttile;
     hold on;
@@ -377,6 +390,7 @@ function DEA_Renewal_V77(mode)
     axesLabel('log_{10}(ℓ / median gap)','Local \delta','(b) Scale normalization');
     exportFig(f,fig,'Supp01_Diagnostics');
     tick('Supplement');
+    % The remaining stages use the simulation and theory results produced above.
     runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,mainN,mode,master);
     tick('Final theory checks');
     runFitRobustness(root,fig,mode,@(msg)show(msg));
@@ -384,10 +398,30 @@ function DEA_Renewal_V77(mode)
     organizePublication(root,fullfile(root,'Publication'),mode);
     tick('Publication figure organization');
     stageProgress(total,total,'V6 stages complete');
+    % Long-record Method A: compute the expected histogram using the renewal mass.
     phase=3;
     runV7(root,T4,U4,mode,@(k,n,msg)stageProgress(k,n,msg));
-    stageProgress(39,40,'V7 theory complete');
-    copyfile([mfilename('fullpath') '.m'],fullfile(root,'DEA_Renewal_V77.m'));
+    stageProgress(40,40,'V7 theory complete');
+    % Check finite-grid corrections and compare plug-in entropy estimates.
+    phase=4;
+    runV78(root,T4,U4,mode,master,@stageProgress);
+    stageProgress(100,100,'V78 diagnostics complete');
+    % Test aging approximations, first for the zeta law and then across the mean transition.
+    phase=5;
+    runAgingRefined79(root,mode,@(f,msg)stageProgress(f,1,msg));
+    phase=6;
+    runGeneral79(mode,root,@stageProgress);
+    phase=7;
+    runCritical79(mode,root,@stageProgress);
+    % Collect the publication exports, verify the files, and package this run.
+    phase=8;
+    stageProgress(0,1,'Organizing aging figures');
+    publishAging79(root);
+    validatePublicationExports79(root);
+    collectManuscriptFigures(root);
+    stageProgress(0.3,1,'Packaging results');
+    % Keep a runnable copy of the source used for the run.
+    copyfile([mfilename('fullpath') '.m'],fullfile(root,'DEA_Renewal.m'));
     files=dir(root);
     files={files(~ismember({files.name},{'.','..'})).name};
     zip([root '.zip'],files,root);
@@ -401,9 +435,10 @@ function DEA_Renewal_V77(mode)
         stageProgress(done,total,s);
     end
     function stageProgress(k,n,msg)
-        weights=[1931 1101 77 40];
+        % Stage weights estimate the fraction of the complete run, including the theory calculations.
+        weights=[1931 1101 77 40 100 5 63 63 5];
         if strcmp(mode,'pilot'),
-            weights=[243 197 77 40];
+            weights=[243 197 77 40 100 5 9 9 5];
         end
         fraction=(sum(weights(1:phase))+weights(phase+1)*min(1,k/n))/sum(weights);
         elapsed=toc(overallClock);
@@ -426,7 +461,7 @@ function DEA_Renewal_V77(mode)
         end
         if ~isempty(wb)&&isscalar(wb)&&isgraphics(wb),
             try,
-                waitbar(fraction,wb,sprintf('Stage %d/4 | %.1f%% | %s\nElapsed %s | Approx ETA %s | Finish %s',phase+1,100*fraction,msg,char(duration(0,0,elapsed)),etaText,finishText));
+                waitbar(fraction,wb,sprintf('Stage %d/9 | %.1f%% | %s\nElapsed %s | Approx ETA %s | Finish %s',phase+1,100*fraction,msg,char(duration(0,0,elapsed)),etaText,finishText));
             catch,
             end,
         end
@@ -444,7 +479,8 @@ function r=jobRun(j,ell,ages)
 end
 
 function p=gapPMF(j,L)
-    % Exact finite support or Euler-Maclaurin normalization of infinite tail.
+    % Return gap probabilities for 1:L, normalized over the full support of the law.
+    % For an infinite support, evaluate the remaining normalization by Euler-Maclaurin.
     q=j.q;
     if strcmp(j.family,'matched'),
         q=0;
@@ -462,6 +498,7 @@ function p=gapPMF(j,L)
     end
     p=p/z;
     if strcmp(j.family,'matched'),
+        % Keep the total probability below 32 and all probabilities from 32 onward fixed.
         b=(1:31)';
         w=b.^(-j.mu).*exp(-j.q./b);
         mass=sum(b.^(-j.mu))/z;
@@ -471,18 +508,20 @@ function p=gapPMF(j,L)
 end
 
 function r=exactRenewal(j,ell,ages)
-    % p_k(t)=Pr(S_k<=t<S_{k+1}); discrete convolution, no fitted parameters.
-    % Aged ensemble: first forward recurrence distribution from renewal mass.
+    % The fresh count probability is Pr(S_k <= t < S_{k+1}), where S_k is the kth renewal time.
+    % For an aged window, first calculate the distribution of the time to its next renewal.
     L=max(ell);
     A=max(ages);
     p=gapPMF(j,L+A);
     f=[0;p];
     surv=max(0,1-cumsum(f(1:L+1)));
+    % u(t+1) is the renewal mass at t, including the renewal at zero.
     u=zeros(A+1,1);
     u(1)=1;
     for t=1:A,
         u(t+1)=p(1:t)'*u(t:-1:1);
     end
+    % H(s+1,a) is the probability that the first event after ages(a) occurs s samples later.
     H=zeros(L+1,numel(ages));
     for a=1:numel(ages),
         age=ages(a);
@@ -494,7 +533,7 @@ function r=exactRenewal(j,ell,ages)
     r.P0=p0(ell+1,:);
     r.S=ent(r.P0);
     r.Mass=r.P0;
-    % Each additional count is convolution of first arrival with fresh p_k.
+    % Convolve the first-arrival distribution with the fresh count probabilities for each k.
     nfft=2^nextpow2(2*L+1);
     F=fft(f(1:L+1),nfft);
     HF=fft(H,nfft,1);
@@ -512,13 +551,14 @@ function r=exactRenewal(j,ell,ages)
         v=real(ifft(fft(v,nfft).*F));
         v=max(0,v(1:L+1));
         v(1:k)=0;
-        % Remaining mass bounded by probability of at least k fresh renewals at L.
+        % Stop once the accumulated count probabilities are sufficiently close to one at every requested lag.
         if max(abs(1-r.Mass(:)))<1e-11,
             break;
         end
     end
     assert(max(abs(r.Mass(:)-1))<1e-7,'Probability mass check failed');
     r.Local=nan(size(r.S));
+    % Estimate local slopes using up to three neighboring lags on either side.
     x=log10(ell(2:end));
     for a=1:numel(ages),
         for i=1:numel(x),
@@ -538,6 +578,7 @@ function y=ent(p),
 end
 
 function validateExact()
+    % At lag one, a fresh renewal has either zero events or one event.
     j=struct('mu',1.6,'q',0,'family','zipf','cut',Inf);
     r=exactRenewal(j,(0:8)',[0 3]);
     p=gapPMF(j,8);
@@ -628,12 +669,12 @@ function closeBar(w),
 end
 
 function runStage3(mode,root,report,seedBase)
-    % Sampling, cutoff and record-length controls for known renewal events.
-    % MATLAB R2020b+; Parallel Computing Toolbox optional.
+    % Monte Carlo controls for sampling, upper cutoffs and observation length.
     if nargin==0,
         mode='full';
     end
     assert(ismember(mode,{'pilot','full'}));
+    % Full runs use ten independent realizations per condition. The pilot reduces both length and sampling.
     C.full=strcmp(mode,'full');
     C.seeds=10;
     C.nscale=90;
@@ -662,13 +703,13 @@ function runStage3(mode,root,report,seedBase)
         Ns=[5e4 1e5 2e5];
     end
     J=struct('stage',{},'mu',{},'q',{},'N',{},'cut',{},'family',{},'seed',{});
-    % Paper and E1 share the same realizations; all four estimators paired.
+    % All four sampling methods in this experiment use the same event record.
     for m=1.5:.1:1.9,
         for q=[0 1 3 10 30],
             add(1,m,q,N,floor(.05*N),'zipf');
         end,
     end
-    % E2: unbounded, fixed cutoff, and cutoff proportional to N; E3 uses same curves.
+    % Compare untruncated laws, a fixed cutoff, and a cutoff equal to 5% of record length.
     for m=[1.6 1.8 1.9],
         for q=[0 10],
             for n=Ns
@@ -683,13 +724,13 @@ function runStage3(mode,root,report,seedBase)
             add(2,1.8,0,N,cut,'zipf');
         end,
     end
-    % E4: exact common tail, fixed mass below cutoff, redistributed body.
+    % Redistribute the short gaps while preserving the untruncated tail.
     for m=[1.6 1.8 1.9],
         for q=[0 1 3 10 30],
             add(4,m,q,N,Inf,'matched');
         end,
     end
-    % E5: untruncated across theoretical regimes.
+    % Extend the exponent sweep across the infinite- and finite-mean regimes.
     for m=[1.2 1.4 1.6 1.8 1.9 1.95 2.05 2.1 2.2 2.4 2.6 2.8 3.2 3.5 4],
         for q=[0 10],
             add(5,m,q,N,Inf,'zipf');
@@ -755,6 +796,7 @@ function runStage3(mode,root,report,seedBase)
     makeFigures_v3(T,R,figdir,N,Ns);
     report(numel(J)+1,numel(J)+1,'Stage complete');
     function add(stage,m,q,n,cut,family)
+        % Assign the seed by job index so worker scheduling does not determine the random stream.
         for s=1:C.seeds
             J(end+1)=struct('stage',stage,'mu',m,'q',q,'N',n,'cut',cut,'family',family,'seed',seedBase+numel(J)+1);
         end
@@ -769,6 +811,7 @@ function runStage3(mode,root,report,seedBase)
 end
 
 function r=runJob_v3(job,config)
+    % Seed each realization before drawing its renewal gaps.
     rng(job.seed,'twister');
     [ev,gaps,censored]=generate_v3(job);
     ll=floor(log(job.N)/log(1.2))-5;
@@ -782,9 +825,9 @@ function r=runJob_v3(job,config)
 end
 
 function [ev,gaps,censored]=generate_v3(j)
-    % Renewal at time zero. Terminal incomplete gap excluded, recorded separately.
-    % Exact discrete Zipf via rejection from a floored continuous Pareto proposal.
-    % For matched tails, draw the baseline Zipf and redistribute only gaps < 32.
+    % Start at a renewal at t=0. Keep complete gaps and store the final observed residual separately.
+    % Finite laws are sampled from their cumulative probabilities; unbounded laws use rejection sampling.
+    % For the untruncated matched-tail jobs, redraw only the gaps shorter than 32.
     if isfinite(j.cut)
         x=(1:j.cut)';
         w=(x+j.q).^(-j.mu);
@@ -833,9 +876,8 @@ function [ev,gaps,censored]=generate_v3(j)
 end
 
 function g=zipfDraw_v3(mu,q,n,N)
-    % Proposal X=floor((1+q)*U^(-1/(mu-1))-q).
-    % Ratio target/proposal <= (2+q)^mu/(1+q) for the unnormalized
-    % proposal integral; use stable acceptance ratio based on integral.
+    % Use the floored continuous Pareto proposal X=floor((1+q)*U^(-1/(mu-1))-q).
+    % The rejection step corrects the proposal to the discrete shifted power law.
     g=zeros(n,1);
     k=0;
     while k<n
@@ -845,8 +887,8 @@ function g=zipfDraw_v3(mu,q,n,N)
         x=max(x,1);
         a=x+q;
         integralRatio=a.*(-expm1((1-mu).*log1p(1./a)))/(mu-1);
-        % integralRatio = integral_a^(a+1) t^-mu dt / a^-mu.
-        % Lower bound (a/(a+1))^mu >= ((1+q)/(2+q))^mu.
+        % Evaluate the integral ratio with log1p and expm1 to avoid cancellation for large gaps.
+        % The lower bound on the ratio is ((1+q)/(2+q))^mu.
         accept=rand(size(x))<=min(1,((1+q)/(2+q))^mu./integralRatio);
         y=x(accept);
         take=min(numel(y),n-k);
@@ -856,7 +898,7 @@ function g=zipfDraw_v3(mu,q,n,N)
 end
 
 function makeFigures_v3(T,R,folder,N,Ns)
-    % Diagnostic plots: means and standard deviations across realizations.
+    % Plot the simulation summaries and their spread across independent realizations.
     for whichFig=1:2
         f=newFig_v3();
         hold on;
@@ -1010,13 +1052,12 @@ function saveFig_v3(f,folder,name),
 end
 
 function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp_v3(events,N,ell,C)
-    % Direct event-index DEA, base-10 entropy and base-10 scale.
-    % Window convention: displacement counts events in (t,t+l].
-    % A/B all starts; C/D genuine event starts, excluding initialization.
-    % Adapted from MDEAcorrected.m: integer displacement histograms,
-    % base-10 entropy, valid endpoint inclusion, legitimate zeros retained in C.
-    % Time origin is 0; N is the last observed time (N+1 trajectory samples).
-    % A/C retain zero; B/D condition on nonzero. No stripes or detection.
+    % Counting DEA for known event indices; no stripe detection is required.
+    % Use integer displacements in (t,t+l] and base-10 logarithms for entropy and lag.
+    % Methods A/B start at every valid time, C/D at observed renewal events after initialization.
+    % A/C retain the zero bin; B/D condition on nonzero displacements.
+    % N is the last time index, so the cumulative trajectory contains N+1 samples.
+    % Adapted from MDEAcorrected.m; the estimator is implemented here.
     events=double(events(:));
     assert(all(isfinite(events) & events==floor(events) & events>=1 & events<=N) && all(diff(events)>0),'Invalid event indices');
     Y=zeros(N+1,1);
@@ -1028,6 +1069,7 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp_v3(events,N,ell,C)
     local=S;
     p0=S;
     nUsed=zeros(L,4);
+    % For each lag, construct the two sets of window starts and use identical displacements for each pair of methods.
     for i=1:L
         l=ell(i);
         maxStart=N-l;
@@ -1058,6 +1100,7 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp_v3(events,N,ell,C)
                 end;
                 hh=hh(hh>0);
                 nn=sum(hh);
+                % Leave the entropy undefined when too few displacements remain after conditioning.
                 if nn>=C.minCount,
                     p=hh/nn;
                     S(i,cols(b))=-sum(p.*log10(p));
@@ -1068,8 +1111,8 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp_v3(events,N,ell,C)
     x=log10(ell);
     delta=nan(1,4);
     fractionalDelta=nan(1,4);
-    % Original fractional-index fit uses repeated small integer lags. Restore
-    % their multiplicity for this diagnostic; local slopes use unique lags.
+    % The fractional-index fit retains the multiplicity of repeated small lags.
+    % The local-slope calculation instead uses unique integer lags.
     raw=floor(1.2.^(1:(floor(log(N)/log(1.2))-5)));
     [~,map]=ismember(raw,ell);
     first=max(1,round(C.ST*numel(raw)));
@@ -1090,6 +1133,7 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp_v3(events,N,ell,C)
                 local(i,a)=p(1);
             end
         end
+        % This summary is the mean of local slopes, distinct from a single regression on the primary grid.
         ix=x>=C.fit(1)&x<=C.fit(2)&isfinite(local(:,a));
         if sum(ix)>=3,
             delta(a)=mean(local(ix,a));
@@ -1098,8 +1142,7 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp_v3(events,N,ell,C)
 end
 
 function runStage4(mode,root,report,seedBase)
-    % Matched-tail controls, aging and comparison of diffusion rules.
-    % MATLAB R2020b+; Parallel Computing Toolbox optional.
+    % Compare matched-tail and shifted laws, aging, and counting versus symmetric jumps.
     if nargin==0,
         mode='full';
     end
@@ -1137,7 +1180,7 @@ function runStage4(mode,root,report,seedBase)
         Ns=[5e4 1e5 2e5];
     end
     J=struct('stage',{},'mu',{},'q',{},'N',{},'cut',{},'family',{},'seed',{});
-    % Compare both waiting-time families under the same cutoff conditions.
+    % Use the same record lengths and cutoff settings for the two families.
     for m=[1.6 1.8 1.9],
         for q=[0 1 3 10 30],
             for cut=[Inf floor(.05*N)]
@@ -1147,13 +1190,13 @@ function runStage4(mode,root,report,seedBase)
             end,
         end,
     end
-    % Aging and scale convergence, including fixed-cutoff controls.
+    % Vary the observation length independently of the upper cutoff.
     for n=Ns,
         for cut=unique([Inf 10000 floor(.05*n)]),
             add(2,1.8,0,n,cut,'zipf');
         end,
     end
-    % Extended regime comparison.
+    % Include exponents on both sides of the mean and variance thresholds.
     for m=[1.2 1.4 1.6 1.8 1.9 1.95 2.05 2.1 2.2 2.4 2.6 2.8 3.2 3.5 4],
         for q=[0 10],
             add(5,m,q,N,Inf,'zipf');
@@ -1237,11 +1280,13 @@ function runStage4(mode,root,report,seedBase)
 end
 
 function r=runJob_v4(job,config)
+    % Generate one record and apply both diffusion construction rules to the same event times.
     rng(job.seed,'twister');
     [ev,gaps,censored]=generate_v4(job);
     ll=floor(log(job.N)/log(1.2))-5;
     ell=unique(floor(1.2.^(1:ll)))';
     [r.delta,r.S,r.local,r.p0,r.n,r.fractionalDelta]=MDEAp(ev,job.N,ell,config,1);
+    % Methods 5 through 8 use symmetric unit jumps with the same A-D sampling conventions.
     [d,S,L,P,W,F]=MDEAp(ev,job.N,ell,config,-1);
     r.delta=[r.delta d];
     r.S=[r.S S];
@@ -1252,6 +1297,7 @@ function r=runJob_v4(job,config)
     r.median=median(gaps);
     [r.mle,r.tailN,r.tailKS]=tailFit_v4(gaps,job.cut);
     [r.tailMass,r.tailError]=tailCheck_v4(job);
+    % Check the entropy decomposition of Method C into its zero mass and conditional nonzero entropy.
     p=r.p0(:,3);
     h=zeros(size(p));
     ix=p>0&p<1;
@@ -1262,7 +1308,7 @@ function r=runJob_v4(job,config)
     r.ensembleDelta=NaN;
     r.ensembleS=nan(size(ell));
     r.ensembleLocal=r.ensembleS;
-    % Independent fresh-renewal ensemble, restricted to tractable lags.
+    % Use independent fresh-renewal paths as a reference for the event-started calculation.
     if job.stage==2 && isinf(job.cut) && job.q==0
         [r.ensembleS,r.ensembleLocal,r.ensembleDelta]=ensembleDEA_v4(job,ell,config);
         r.ensembleN=config.ensemble;
@@ -1275,9 +1321,9 @@ function r=runJob_v4(job,config)
 end
 
 function [ev,gaps,censored]=generate_v4(j)
-    % Renewal at time zero. Terminal incomplete gap excluded, recorded separately.
-    % Exact discrete Zipf via rejection from a floored continuous Pareto proposal.
-    % For matched tails, draw the baseline Zipf and redistribute only gaps < 32.
+    % Generate complete gaps from t=0 until the next gap would extend past N.
+    % The terminal residual is censored, not an observed completed waiting time.
+    % The gap sampler below handles the cutoff and matched-tail deformation.
     blocks={};
     t=0;
     done=false;
@@ -1300,6 +1346,7 @@ function [ev,gaps,censored]=generate_v4(j)
 end
 
 function g=drawGaps_v4(j,n)
+    % Reuse the finite-support cumulative probabilities when consecutive jobs have the same baseline law.
     persistent key F
     q=j.q;
     if strcmp(j.family,'matched'),
@@ -1319,6 +1366,7 @@ function g=drawGaps_v4(j,n)
     else,
         g=zipfDraw_v4(j.mu,q,n,j.N);
     end
+    % Only the samples below the tail boundary are redrawn from the tilted body.
     if strcmp(j.family,'matched')
         b=(1:min(31,j.cut))';
         w=b.^(-j.mu).*exp(-j.q./b);
@@ -1332,9 +1380,8 @@ function g=drawGaps_v4(j,n)
 end
 
 function g=zipfDraw_v4(mu,q,n,N)
-    % Proposal X=floor((1+q)*U^(-1/(mu-1))-q).
-    % Ratio target/proposal <= (2+q)^mu/(1+q) for the unnormalized
-    % proposal integral; use stable acceptance ratio based on integral.
+    % For an unbounded law, correct the floored continuous Pareto proposal by rejection.
+    % Accepted gaps beyond the record are capped at N+1; their exact value cannot affect observed events.
     g=zeros(n,1);
     k=0;
     while k<n
@@ -1344,8 +1391,8 @@ function g=zipfDraw_v4(mu,q,n,N)
         x=max(x,1);
         a=x+q;
         integralRatio=a.*(-expm1((1-mu).*log1p(1./a)))/(mu-1);
-        % integralRatio = integral_a^(a+1) t^-mu dt / a^-mu.
-        % Lower bound (a/(a+1))^mu >= ((1+q)/(2+q))^mu.
+        % Calculate the proposal-to-target integral ratio without subtracting nearly equal powers.
+        % Its lower bound is ((1+q)/(2+q))^mu.
         accept=rand(size(x))<=min(1,((1+q)/(2+q))^mu./integralRatio);
         y=x(accept);
         take=min(numel(y),n-k);
@@ -1452,7 +1499,7 @@ function makeV4Figures_v4(T,R,folder,N,Ns)
 end
 
 function [m,n,D]=tailFit_v4(g,cut)
-    % Fixed cutoff diagnostic, not CSN cutoff optimization. Complete gaps only.
+    % Estimate the exponent from complete gaps at a prescribed lower cutoff; the cutoff is not optimized.
     a=32;
     g=g(g>=a);
     n=numel(g);
@@ -1461,12 +1508,12 @@ function [m,n,D]=tailFit_v4(g,cut)
     if n<30,
         return;
     end
-    % Discrete power law with exact finite normalization or Euler-Maclaurin tail.
+    % Use finite normalization where applicable and an Euler-Maclaurin tail otherwise.
     b=min(cut,max(10000,max(g)));
     x=(a:min(b,100000))';
     Z=@(p) sum(x.^(-p))+tailSum_v4(p,x(end)+1,cut);
     m=fminbnd(@(p)n*log(Z(p))+p*sum(log(g)),1.001,6);
-    % KS on a bounded set of empirical quantiles, evaluating model survival.
+    % Evaluate the model survival at selected empirical quantiles for the KS diagnostic.
     g=sort(g);
     ii=unique(round(linspace(1,n,min(n,200))));
     v=g(ii);
@@ -1505,7 +1552,7 @@ function [mass,err]=tailCheck_v4(j)
 end
 
 function [S,L,d]=ensembleDEA_v4(j,ell,C)
-    % Independent renewal paths from a renewal at zero; exact counts at lags <=1000.
+    % Draw independent fresh-renewal paths and count events at lags up to 1000.
     ix=find(ell<=1000);
     S=nan(size(ell));
     L=S;
@@ -1546,7 +1593,7 @@ function [S,L,d]=ensembleDEA_v4(j,ell,C)
 end
 
 function validateEstimator_v4(C)
-    % Independent brute-force reference for supplied counting-rule entropy core.
+    % Check the event-index estimator against a separate brute-force counting implementation.
     N=100;
     ev=[2 3 10 25 26 70 90]';
     ell=[1 2 5 10 20]';
@@ -1614,7 +1661,7 @@ function runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,N,mode,master)
     x=unique([1 floor(1.2.^(1:ceil(log(L)/log(1.2)))) L])';
     x=x(x<=L);
     fit=x>=20 & x<=1000 & ismember(x,primaryGrid(L));
-    % Independent direct convolution benchmarks, including full count PMFs.
+    % Check complete count distributions against deterministic, geometric and two-point waiting-time laws.
     B=32;
     f=zeros(B,1);
     f(3)=1;
@@ -1653,7 +1700,7 @@ function runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,N,mode,master)
     err3=max(abs(P(:)-target(:)));
     assert(max([err1 err2 err3])<1e-8,'Analytical benchmark failed');
     writetable(table(["Deterministic";"Geometric";"Two-point"],[err1;err2;err3],'VariableNames',{'Law','MaxPMFError'}),fullfile(folder,'benchmarks.csv'));
-    % Exact sensitivity and centered finite differences; boundary robustness.
+    % Compare the analytic entropy derivative with centered differences at several body boundaries.
     rows=[];
     curves=[];
     h=1e-3;
@@ -1669,6 +1716,7 @@ function runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,N,mode,master)
                 body=(1:b-1)';
                 mass=sum(base(body));
                 f=bodyLaw(base,body,m,q,mass);
+                % Differentiate the normalized short-gap probabilities while holding their total mass fixed.
                 g=zeros(size(f));
                 g(body)=f(body).*(sum(f(body)./body)/mass-1./body);
                 [S,dS]=responsePMF(f,g,L);
@@ -1705,8 +1753,8 @@ function runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,N,mode,master)
         axesLabel('q','d\delta/dq',sprintf('\\mu=%.1f',m));
     end;
     exportFig(f,fig,'Fig12_Sensitivity');
-    % Expected pooled histogram via averaged forward recurrence; compare independent records at same N.
-    % Short-record control using direct recursion; long records are handled in runV7.
+    % Short-record Method A check: compare entropy of the expected pooled histogram with mean record entropy.
+    % Use direct renewal recursion here; runV7 uses FFT inversion for the longer records.
     rows=[];
     for n=[2000 10000],
         if strcmp(mode,'pilot')&&n>2000,
@@ -1744,6 +1792,7 @@ function runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,N,mode,master)
         for i=1:numel(x),
             l=x(i);
             a=n-l;
+            % Average the forward-recurrence distribution over all valid time starts.
             h=zeros(l,1);
             for t=1:l,
                 h(t)=p(t:t+a)'*cumu(a+1:-1:1)/(a+1);
@@ -1769,7 +1818,7 @@ function runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,N,mode,master)
         axesLabel('log_{10} ℓ','Entropy',sprintf('N=%d',n));
     end;
     exportFig(f,fig,'Fig13_PooledAging');
-    % All-condition comparison and common-grid slope residuals.
+    % Fit the theory and Monte Carlo mean curves on their common finite lag grid.
     rows=[];
     for k=1:numel(V),
         v=V{k};
@@ -1824,7 +1873,7 @@ function runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,N,mode,master)
     ylim([lo-.02 hi+.02]);
     axesLabel('Theory','Monte Carlo',sprintf('(d) RMSE %.4g',sqrt(mean(Z.Residual.^2))));
     exportFig(f,fig,'Fig14_CentralResult');
-    % Valid counts and independent-realization uncertainty (normal approximation, not paired).
+    % Record the number of valid realizations and compute SD, SE, and normal-approximation intervals.
     for run=3:4,
         if run==3,
             T=T3;
@@ -1845,7 +1894,7 @@ function runFinalChecks(root,fig,J,R,V,ell,T3,T4,U4,N,mode,master)
 end
 
 function runFitRobustness(root,fig,mode,report)
-    % All regressions use the same integer-lag entropy, without interpolation.
+    % Calculate the integer-lag entropy once for each law, then refit it on different lag grids.
     folder=fullfile(root,'FinalChecks');
     L=4096;
     bounds=[16 32 64 128];
@@ -1894,6 +1943,7 @@ function runFitRobustness(root,fig,mode,report)
             advance(1);
         end
     end
+    % Vary both ends of the fit interval and the spacing of the lags without interpolating the entropy.
     names=["Integer" "Geometric 1.05" "Geometric 1.10" "Geometric 1.20" "Geometric 1.50" "Integer log-weighted"];
     low=[5 10 20 50 100];
     high=[100 300 1000 2000 4000];
@@ -1924,6 +1974,7 @@ function runFitRobustness(root,fig,mode,report)
                     xx=log10(x);
                     yy=S(x+1);
                     w=ones(size(x));
+                    % For the weighted integer fit, use the width of each point on the logarithmic lag axis.
                     if g==6,
                         edges=[log10(a);(xx(1:end-1)+xx(2:end))/2;log10(b)];
                         w=diff(edges);
@@ -1943,7 +1994,7 @@ function runFitRobustness(root,fig,mode,report)
     T=vertcat(rows{:});
     writetable(T,fullfile(folder,'fit_grid_sensitivity.csv'));
     save(fullfile(folder,'integer_entropy.mat'),'R','jobs','L','-v7.3');
-    % Endpoint contrasts within each family and identical fitting configuration.
+    % Compare q=0 and q=30 within each family, holding the fit interval and grid fixed.
     keys={'Mu','Cutoff','Boundary','FitMin','FitMax','GridID','Family'};
     A=T(T.Q==0,[keys {'Delta'}]);
     B=T(T.Q==30,[keys {'Delta'}]);
@@ -1952,7 +2003,7 @@ function runFitRobustness(root,fig,mode,report)
     D=innerjoin(A,B,'Keys',keys);
     D.Change=D.Delta30-D.Delta0;
     writetable(D,fullfile(folder,'fit_endpoint_contrasts.csv'));
-    % Directly compare opposite endpoint responses, not q as a physical common parameter.
+    % Check whether the two families have opposite endpoint changes. Their deformation parameters have different meanings.
     keys2={'Mu','Cutoff','FitMin','FitMax','GridID'};
     A=D(D.Family=="zipf",[keys2 {'Change'}]);
     A.Properties.VariableNames{end}='ZipfChange';
@@ -2013,7 +2064,7 @@ function runFitRobustness(root,fig,mode,report)
 end
 
 function S=fitCurveJob(j,L)
-    % FFT renewal convolution at every integer lag; no Monte Carlo or interpolation.
+    % Return fresh-renewal count entropy at every integer lag using FFT convolutions.
     if strcmp(j.family,'matched'),
         base=j;
         base.family='zipf';
@@ -2044,13 +2095,15 @@ function S=fitCurveJob(j,L)
 end
 
 function f=bodyLaw(base,body,m,q,mass)
+    % Tilt the body and renormalize only that part, leaving the tail unchanged.
     f=base;
     w=body.^(-m).*exp(-q./body);
     f(body)=mass*w/sum(w);
 end
 
 function [S,dS,P]=responsePMF(p,g,L)
-    % Direct finite convolution and its derivative; no probability renormalization.
+    % Compute count PMFs and their derivative using direct convolution.
+    % Here p is the gap law and g is its derivative with respect to the deformation parameter.
     f=[0;p(1:L)];
     g=[0;g(1:L)];
     v=1-cumsum(f);
@@ -2059,6 +2112,7 @@ function [S,dS,P]=responsePMF(p,g,L)
     dS=S;
     P=zeros(L+1,L+1);
     for k=0:L
+        % Rows of P correspond to times 0:L; columns correspond to counts 0:L.
         P(:,k+1)=v;
         ok=v>0;
         S=S+ent(v);
@@ -2067,6 +2121,7 @@ function [S,dS,P]=responsePMF(p,g,L)
             break;
         end
         w=conv(v,f);
+        % Differentiate the convolution with the product rule.
         dw=conv(dv,f)+conv(v,g);
         v=w(1:L+1);
         dv=dw(1:L+1);
@@ -2076,8 +2131,8 @@ end
 
 
 function organizePublication(root,out,mode)
-    % Keep the original exports and copy figures into manuscript order.
-    % All inputs are generated during the current run.
+    % Keep the diagnostic exports, and copy the selected figures into Publication.
+    % The definitive manuscript numbering is applied later by collectManuscriptFigures.
     main=fullfile(out,'Main');
     supp=fullfile(out,'Supplementary');
     if ~isfolder(main),
@@ -2095,52 +2150,7 @@ function organizePublication(root,out,mode)
     end
     cleanup=onCleanup(@()closeBar(wb)); %#ok<NASGU>
     t0=tic;
-    map={
-    'Fig14_CentralResult',
-    'Main',
-    'Fig01_CentralResult';
-    'Fig01_Entropy',
-    'Main',
-    'Fig02_Entropy';
-    'Fig02_Sampling',
-    'Main',
-    'Fig03_Sampling';
-    'Fig15_FitSensitivity',
-    'Main',
-    'Fig05_FitSensitivity';
-    'Fig08_DiffusionRules',
-    'Main',
-    'Fig07_DiffusionRules';
-    'Fig03_Distributions',
-    'Supplementary',
-    'FigS01_Distributions';
-    'Fig04_MatchedTail',
-    'Supplementary',
-    'FigS02_MatchedTail';
-    'Fig09_ExactTheory',
-    'Supplementary',
-    'FigS03_ExactTheory';
-    'Fig10_TheoryValidation',
-    'Supplementary',
-    'FigS04_TheoryValidation';
-    'Fig16_JointRobustness',
-    'Supplementary',
-    'FigS05_JointRobustness';
-    'Fig05_Convergence',
-    'Supplementary',
-    'FigS06_Convergence';
-    'Fig07_ZeroEntropy',
-    'Supplementary',
-    'FigS07_ZeroEntropy';
-    'Supp01_Diagnostics',
-    'Supplementary',
-    'FigS08_Diagnostics';
-    'Fig06_Aging',
-    'Main',
-    'Fig06_Aging';
-    'Fig13_PooledAging',
-    'Supplementary',
-    'FigS09_PooledAging'};
+    map=publicationMap79();
     for i=1:size(map,1)
         for ext={'.pdf','.jpg','.png','.fig'}
             src=fullfile(root,'Figures',[map{i,1} ext{1}]);
@@ -2149,7 +2159,7 @@ function organizePublication(root,out,mode)
         end
         publicationProgress(wb,t0,i,size(map,1)+1);
     end
-    % Refit current-run entropy and analytic derivative curves on the primary grid.
+    % Refit the sensitivity curves on the same primary lag grid used in the manuscript tables.
     tab=fullfile(out,'Tables');
     if ~isfolder(tab),
         mkdir(tab);
@@ -2166,7 +2176,7 @@ function organizePublication(root,out,mode)
         d=polyfit(log10(grid),z.Derivative(ix),1);
         W.Delta(i)=a(1);
         W.Sensitivity(i)=d(1);
-        % Recompute centered finite differences on the identical grid.
+        % Evaluate the centered finite-difference derivative on that identical grid.
         m=W.Mu(i);
         b=W.Boundary(i);
         q=W.Q(i);
@@ -2227,6 +2237,7 @@ function organizePublication(root,out,mode)
 end
 
 function x=primaryGrid(L)
+    % Unique integer lags with geometric ratio 1.2 and nominal bounds 20 to 1000.
     x=unique(floor(1.2.^(1:ceil(log(max(L,1000))/log(1.2)))))';
     x=x(x>=20 & x<=min(1000,L));
 end
@@ -2245,17 +2256,17 @@ function publicationProgress(w,t0,k,n)
 end
 
 function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp(events,N,ell,C,rule)
-    % Direct event-index DEA, base-10 entropy and base-10 scale.
-    % Window convention: displacement counts events in (t,t+l].
-    % A/B all starts; C/D genuine event starts, excluding initialization.
-    % Adapted from MDEAcorrected.m: integer displacement histograms,
-    % base-10 entropy, valid endpoint inclusion, legitimate zeros retained in C.
-    % Time origin is 0; N is the last observed time (N+1 trajectory samples).
-    % A/C retain zero; B/D condition on nonzero. No stripes or detection.
+    % DEA for known renewal times using counting (rule=1) or symmetric unit jumps (rule=-1).
+    % Use displacements in (t,t+l], with N+1 trajectory samples from time 0 through N.
+    % A/B use all valid time starts; C/D use observed renewal times, excluding the initial renewal.
+    % A/C retain zero displacements; B/D remove the zero bin and renormalize.
+    % For symmetric jumps, a zero can also result from cancellation of positive and negative jumps.
+    % Both entropy and lag use base 10. Adapted from MDEAcorrected.m without stripe detection.
     events=double(events(:));
     assert(all(isfinite(events) & events==floor(events) & events>=1 & events<=N) && all(diff(events)>0),'Invalid event indices');
     Y=zeros(N+1,1);
     Y(1)=1;
+    % Build one trajectory for this rule and reuse it across all window lengths and methods.
     if rule==1,
         Y(events+1)=1;
     else,
@@ -2276,6 +2287,7 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp(events,N,ell,C,rule)
             else,
                 t=events(events<=maxStart);
             end
+            % Pilot mode samples a bounded number of starts; the full run uses every valid start.
             if numel(t)>C.maxStarts,
                 t=t(round(linspace(1,numel(t),C.maxStarts)));
             end
@@ -2297,6 +2309,7 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp(events,N,ell,C,rule)
                 end;
                 hh=hh(hh>0);
                 nn=sum(hh);
+                % A minimum count protects the entropy estimate when conditioning leaves very few windows.
                 if nn>=C.minCount,
                     p=hh/nn;
                     S(i,cols(b))=-sum(p.*log10(p));
@@ -2307,8 +2320,8 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp(events,N,ell,C,rule)
     x=log10(ell);
     delta=nan(1,4);
     fractionalDelta=nan(1,4);
-    % Original fractional-index fit uses repeated small integer lags. Restore
-    % their multiplicity for this diagnostic; local slopes use unique lags.
+    % Retain repeated integer lags only for the original fractional-index fit.
+    % Local slopes use the unique lag grid.
     raw=floor(1.2.^(1:(floor(log(N)/log(1.2))-5)));
     [~,map]=ismember(raw,ell);
     first=max(1,round(C.ST*numel(raw)));
@@ -2329,6 +2342,7 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp(events,N,ell,C,rule)
                 local(i,a)=p(1);
             end
         end
+        % Average the finite local slopes over the selected log-lag interval.
         ix=x>=C.fit(1)&x<=C.fit(2)&isfinite(local(:,a));
         if sum(ix)>=3,
             delta(a)=mean(local(ix,a));
@@ -2337,7 +2351,7 @@ function [delta,S,local,p0,nUsed,fractionalDelta]=MDEAp(events,N,ell,C,rule)
 end
 
 function runV7(root,T,U,mode,report)
-    % Long-record expected pooled histogram and asymptotic sign diagnostics.
+    % Long-record Method A calculations and tests of the large-lag expansion.
     folder=fullfile(root,'V7Theory');
     mkdir(folder);
     pub=fullfile(root,'Publication','Supplementary');
@@ -2347,8 +2361,8 @@ function runV7(root,T,U,mode,report)
     L=max(x);
     j=struct('mu',1.8,'q',0,'family','zipf','cut',Inf);
     [~,~,P]=responsePMF(gapPMF(j,L),zeros(L,1),L);
-    % Compute renewal mass once at the largest record length; reuse prefixes
-    % only within this run. Formal power series inverse of 1-F(z).
+    % Obtain the renewal mass as the formal power series inverse of 1-F(z).
+    % Calculate through the largest N once and reuse its prefixes for shorter records.
     report(0,40,'V7: renewal mass by FFT');
     p=gapPMF(j,max(ns));
     psi=[1;1-cumsum(p)];
@@ -2357,7 +2371,7 @@ function runV7(root,T,U,mode,report)
     assert(all(isfinite(u))&&min(u)>-1e-8,'Invalid renewal mass');
     u=max(u,0);
     cu=cumsum(u);
-    % Independent direct recursion and forward-recurrence identity check.
+    % Check the FFT result against direct recursion and verify the pooled forward-recurrence identity.
     p0=gapPMF(j,64);
     v=zeros(65,1);
     v(1)=1;
@@ -2374,12 +2388,13 @@ function runV7(root,T,U,mode,report)
     end
     rows=[];
     slopes=[];
+    recordSlopes=[];
     for n=ns
         report(1+find(ns==n,1),40,sprintf('V7: pooled Method A N=%g',n));
         ids=select(T,2,1.8,0,n,Inf,'zipf',1);
         [xx,mc,sd,nv]=curve(U,ids,1,'Entropy');
         [~,mz]=curve(U,ids,1,'Pzero');
-        % Use actual common MC lags; include no interpolated Monte Carlo values.
+        % Compare only lags available in the Monte Carlo output; do not interpolate.
         z=x(ismember(x,xx));
         S=nan(size(z));
         Z=S;
@@ -2397,6 +2412,7 @@ function runV7(root,T,U,mode,report)
             end
             assert(min(h)>-1e-9 && sum(h)<1+1e-8,'Invalid pooled forward recurrence');
             h=max(h,0);
+            % Mix the fresh count law over the forward recurrence, including the empty-window probability.
             pk=[1-sum(h); P(l:-1:1,1:l)'*h];
             assert(abs(sum(pk)-1)<1e-7 && min(pk)>-1e-8,'Pooled PMF mass failure');
             S(i)=sum(ent(max(pk,0)));
@@ -2415,13 +2431,29 @@ function runV7(root,T,U,mode,report)
         if nnz(ok)>=3,
             a=polyfit(log10(z(ok)),S(ok),1);
             b=polyfit(log10(z(ok)),MC(ok),1);
-            slopes(end+1,:)=[n a(1) b(1) a(1)-b(1) nnz(ok)];
+            % Fit each independent record as well as the expected-histogram curve; entropy concavity alone gives no slope ordering.
+            vals=[];
+            for id=ids(:)'
+                r=U(U.Job==id & U.Method==1,:);
+                [present,idx]=ismember(z(ok),r.Ell);
+                if all(present) && all(isfinite(r.Entropy(idx)))
+                    fitRecord=polyfit(log10(z(ok)),r.Entropy(idx),1);
+                    vals(end+1)=fitRecord(1); %#ok<AGROW>
+                    recordSlopes(end+1,:)=[n id fitRecord(1) nnz(ok)]; %#ok<AGROW>
+                end
+            end
+            slopeSD=NaN; slopeSE=NaN;
+            if numel(vals)>1
+                slopeSD=std(vals); slopeSE=slopeSD/sqrt(numel(vals));
+            end
+            slopes(end+1,:)=[n a(1) b(1) a(1)-b(1) nnz(ok) mean(vals) slopeSD slopeSE numel(vals)];
         end %#ok<AGROW>
     end
     clear u cu psi
     Q=array2table(rows,'VariableNames',{'N','Ell','EntropyExpectedHistogram','MeanRecordEntropy','EntropyGap','SD','SE','ValidN','TheoryPzero','MCPzero'});
     writetable(Q,fullfile(folder,'long_pooled_aging.csv'));
-    W=array2table(slopes,'VariableNames',{'N','PooledSlope','MeanRecordSlope','SlopeDifference','LagCount'});
+    W=array2table(slopes,'VariableNames',{'N','PooledSlope','MeanRecordSlope','SlopeDifference','LagCount','MeanIndividualSlope','SlopeSD','SlopeSE','SlopeValidN'});
+    writetable(array2table(reshape(recordSlopes,[],4),'VariableNames',{'N','Job','Slope','LagCount'}),fullfile(folder,'long_pooled_individual_slopes.csv'));
     writetable(W,fullfile(folder,'long_pooled_slopes.csv'));
     f=panel(2,2);
     nexttile;
@@ -2436,10 +2468,18 @@ function runV7(root,T,U,mode,report)
     hold on;
     for n=ns,
         z=Q(Q.N==n,:);
-        plot(log10(z.Ell),z.EntropyGap,'DisplayName',sprintf('N=%g',n));
+        xgap=log10(z.Ell);
+        h=plot(xgap,z.EntropyGap,'DisplayName',sprintf('N=%g',n));
+        valid=isfinite(z.EntropyGap)&isfinite(z.SE);
+        if nnz(valid)>1
+            xx=xgap(valid); yy=z.EntropyGap(valid); ee=z.SE(valid);
+            fill([xx;flipud(xx)],[yy-ee;flipud(yy+ee)],h.Color, ...
+                'FaceAlpha',.12,'EdgeColor','none','HandleVisibility','off');
+            uistack(h,'top');
+        end
     end;
     yline(0,':','HandleVisibility','off');
-    axesLabel('log_{10} ℓ','Entropy gap','(b) Jensen gap estimate');
+    axesLabel('log_{10} ℓ','Entropy gap','(b) Jensen gap (\pm SE)');
     nexttile;
     hold on;
     for n=ns,
@@ -2451,11 +2491,11 @@ function runV7(root,T,U,mode,report)
     nexttile;
     hold on;
     semilogx(W.N,W.PooledSlope,'o-','DisplayName','Expected histogram');
-    semilogx(W.N,W.MeanRecordSlope,'s--','DisplayName','Mean record entropy');
+    errorbar(W.N,W.MeanIndividualSlope,W.SlopeSE,'s--','DisplayName','Mean record slope (\pm SE)');
     set(gca,'XScale','log');
     axesLabel('N','Fitted slope','(d) No slope ordering implied');
     exportFig(f,pub,'FigS11_LongPooledAging');
-    % Large-lag sign test, untruncated only. No assumption that heuristic is exact.
+    % Test the asymptotic sign heuristic for the untruncated laws. It need not hold at finite lags.
     L=16384;
     if strcmp(mode,'pilot'),
         L=2048;
@@ -2537,8 +2577,8 @@ function runV7(root,T,U,mode,report)
 end
 
 function u=renewalInverse(p,report)
-    % Newton doubling with explicit column FFTs, including the scalar first step.
-    % Cyclic aliasing affects only the already-known low coefficients.
+    % Invert the renewal generating function by Newton doubling with column-vector FFTs.
+    % Only the new high-order coefficients are used at each step.
     p=p(:);
     N=numel(p)+1;
     u=ones(1,1);
@@ -2554,8 +2594,8 @@ function u=renewalInverse(p,report)
         A=A.*U;
         v=real(ifft(A,[],1));
         clear A
-        % Low coefficients of (1-F)*U are exactly [1,0,...,0].
-        % Only coefficients k through n-1 are needed for the Newton correction.
+        % The already-determined coefficients of (1-F)*U are [1,0,...,0].
+        % Discard them and use the remaining coefficients for the Newton update.
         v(1:k)=0;
         v(n+1:end)=0;
         V=fft(v,m,1);
@@ -2571,7 +2611,7 @@ function u=renewalInverse(p,report)
 end
 
 function T=signJob(j,L)
-    % Hurwitz zeta via Euler-Maclaurin, including exponent in (0,1).
+    % Calculate the large-lag expansion coefficients using Euler-Maclaurin Hurwitz zeta.
     a=1+j.q;
     if strcmp(j.family,'matched'),
         a=1;
@@ -2599,8 +2639,8 @@ function T=signJob(j,L)
             d(i)=b(1);
         end,
     end
-    % Eligibility requires entire local regression window beyond 10 crossover scales,
-    % and lag >=100 to avoid microscopic effects. Threshold is diagnostic, not proof.
+    % Assess the sign only when the entire local fit window is beyond ten crossover scales
+    % and the lag is at least 100. This eligibility test is a diagnostic.
     lo=x(max(1,(1:numel(x))'-2));
     eligible=lo>=max(100,10*tstar)&isfinite(d)&abs(D/C)>1e-12;
     agree=sign(d-alpha)==sign(D/C);
@@ -2613,4 +2653,553 @@ function z=hzV7(s,a)
     n=100000;
     x=a+n;
     z=sum((a+(0:n-1)').^(-s))+x^(1-s)/(s-1)+.5*x^(-s)+s/12*x^(-s-1)-s*(s+1)*(s+2)/720*x^(-s-3);
+end
+
+
+function runV78(root,T,U,mode,master,report)
+% Test finite-grid corrections, record-level entropy bias, and the fixed-lag aging limit.
+folder=fullfile(root,'V78Theory'); mkdir(folder);
+pub=fullfile(root,'Publication','Supplementary');
+report(0,100,'Finite-grid correction');
+A=readtable(fullfile(root,'FinalChecks','fit_grid_sensitivity.csv'),'TextType','string');
+A=A(isinf(A.Cutoff),:); L=4096; if strcmp(mode,'pilot'),L=1000;end; n=height(A);
+C=nan(n,1); D=C; ts=C; X=C; pred=C; mid=C; ratio=C;
+[G,K]=findgroups(A(:,{'Mu','Q','Boundary','Family'}));
+for k=1:height(K)
+    m=K.Mu(k); q=K.Q(k); b=K.Boundary(k); fam=K.Family(k);
+    [c,d]=coeff78(m,q,b,fam); ids=find(G==k); beta=2-m;
+    for i=ids'
+        a=A.FitMin(i); h=A.FitMax(i); g=A.GridID(i);
+        if g==1 || g==6, x=(a:h)'; else
+            rr=[1.05 1.10 1.20 1.50]; r=rr(g-1);
+            x=unique(floor(r.^(1:ceil(log(max(L,h))/log(r)))))'; x=x(x>=a & x<=h);
+        end
+        assert(numel(x)==A.LagCount(i),'Fit grid mismatch');
+        xx=log10(x); w=ones(size(x));
+        if g==6, w=diff([log10(a);(xx(1:end-1)+xx(2:end))/2;log10(h)]); end
+        xm=sum(w.*xx)/sum(w); mid(i)=10^xm;
+        C(i)=c; D(i)=d; ts(i)=abs(d/c)^(1/beta);
+        X(i)=d/c*mid(i)^(-beta); ratio(i)=abs(d/c)*min(x)^(-beta);
+        % Integrate the first-order local slope and use the weights from the actual regression grid.
+        y=(m-1)*xx-(d/c)*x.^(-beta)/log(10);
+        pred(i)=sum(w.*(xx-xm).*y)/sum(w.*(xx-xm).^2);
+    end
+end
+A.C=C; A.D=D; A.Crossover=ts; A.MidLag=mid; A.X=X; A.MaxCorrectionRatio=ratio;
+A.PredictedSlope=pred; A.Residual=A.Delta-pred; A.WeakCorrection=ratio<=0.1;
+writetable(A,fullfile(folder,'finite_grid_prediction.csv'));
+primary=A.FitMin==20 & A.FitMax==1000 & A.GridID==4; masks={true(height(A),1),A.WeakCorrection,primary,primary&A.WeakCorrection}; labels=["All";"Weak";"Primary";"PrimaryWeak"]; metrics=nan(4,4);
+for ii=1:4, z=A(masks{ii},:); e=z.Delta-(z.Mu-1); metrics(ii,:)=[height(z),sqrt(mean(e.^2,'omitnan')),sqrt(mean(z.Residual.^2,'omitnan')),mean(sign(e)==sign(z.PredictedSlope-(z.Mu-1)))]; end
+writetable([table(labels,'VariableNames',{'Subset'}),array2table(metrics,'VariableNames',{'Count','AsymptoticRMSE','CorrectedRMSE','SignAgreement'})],fullfile(folder,'prediction_summary.csv'));
+B=A(A.FitMin==20 & A.FitMax==1000 & A.GridID==4,:);
+f=panel(1,2); nexttile; hold on;
+for m=unique(B.Mu)', z=B(B.Mu==m,:); plot(z.X,(z.Delta-(m-1))/(2-m),'o','DisplayName',sprintf('mu=%g',m)); end
+lo=min(B.X); hi=max(B.X); plot([lo hi],[lo hi],'k--','DisplayName','Identity'); axesLabel('Midpoint correction','Normalized slope deviation','(a) Primary grid');
+nexttile; hold on; plot(A.MaxCorrectionRatio,abs(A.Residual),'.','DisplayName','All untruncated fits'); set(gca,'XScale','log','YScale','log'); axesLabel('Maximum correction ratio','Absolute slope error','(b) Prediction error'); exportFig(f,pub,'FigS13_FiniteGridPrediction');
+Z=readtable(fullfile(root,'V7Theory','large_lag_sign.csv'),'TextType','string'); Z=Z(Z.Eligible & ~Z.Agree,:); Z.AbsD=abs(Z.D); Z.AbsDoverC=abs(Z.D./Z.C); writetable(Z,fullfile(folder,'sign_failures.csv'));
+report(15,100,'Independent-record slope uncertainty');
+% For Table II, fit the primary grid separately for every record before calculating its mean and SE.
+x=primaryGrid(1000); rows=[]; families=strings(0,1);
+for fam={'matched','zipf'}
+    for q=[0 1 3 10 30]
+        N=5e6; if strcmp(mode,'pilot'),N=2e5;end
+        ids=select(T,4,1.6,q,N,Inf,fam{1},3); vals=[];
+        for id=ids(:)'
+            z=U(U.Job==id & U.Method==3,:); [ok,ix]=ismember(x,z.Ell);
+            if all(ok) && all(isfinite(z.Entropy(ix))), b=polyfit(log10(x),z.Entropy(ix),1); vals(end+1)=b(1); end
+        end
+        rows(end+1,:)=[q mean(vals) std(vals) std(vals)/sqrt(numel(vals)) numel(vals)]; families(end+1,1)=string(fam{1});
+    end
+end
+Q=array2table(rows,'VariableNames',{'Q','MeanSlope','SD','SE','ValidN'}); Q.Family=families; Q.SE(Q.ValidN<2)=NaN; writetable(Q,fullfile(folder,'tableII_uncertainty.csv'));
+% For finite-mean laws, compare counting theory with available Monte Carlo curves.
+report(25,100,'Finite-mean counting theory');
+ms=[2.6 2.8 3 3.2 3.5 4 4.5]; L=4096; if strcmp(mode,'pilot'),L=1000;end
+rows=[]; curves=[];
+for m=ms
+    for q=[0 10]
+        j=struct('mu',m,'q',q,'family','zipf','cut',Inf,'boundary',0); S=fitCurveJob(j,L);
+        b=polyfit(log10(x),S(x+1),1); N=5e6; if strcmp(mode,'pilot'),N=2e5;end
+        ids=select(T,5,m,q,N,Inf,'zipf',3); [xx,yy]=curve(U,ids,3,'Entropy'); [ok,ix]=ismember(x,xx); mc=NaN;
+        if all(ok)&&all(isfinite(yy(ix))), v=polyfit(log10(x),yy(ix),1); mc=v(1);end
+        xx0=unique(floor(1.2.^(1:ceil(log(L)/log(1.2)))))'; xx0=xx0(xx0<=L); local=nan(size(xx0)); for ii=1:numel(xx0), jj=max(1,ii-3):min(numel(xx0),ii+3); if numel(jj)>=3, bb=polyfit(log10(xx0(jj)),S(xx0(jj)+1),1); local(ii)=bb(1); end; end; theoryLocal=mean(local(log10(xx0)>=1.3 & log10(xx0)<=3),'omitnan'); mcLocal=mean(T.Delta(ismember(T.Job,ids)&T.Method==3),'omitnan'); rows(end+1,:)=[m q b(1) mc theoryLocal mcLocal]; curves=[curves;repmat([m q],L,1) (1:L)' S(2:end)];
+    end
+end
+F=array2table(rows,'VariableNames',{'Mu','Q','Theory','MC','TheoryMeanLocal','MCMeanLocal'}); writetable(F,fullfile(folder,'finite_mean_slopes.csv')); writetable(array2table(curves,'VariableNames',{'Mu','Q','Ell','Entropy'}),fullfile(folder,'finite_mean_entropy.csv'));
+f=panel(1,2); for q=[0 10], nexttile; hold on; z=F(F.Q==q,:); plot(z.Mu,z.Theory,'o-','DisplayName','Theory'); plot(z.Mu,z.MC,'s','DisplayName','MC'); plot(z.Mu,max(.5,1./(z.Mu-1)),'k--','DisplayName','Asymptotic'); axesLabel('mu','Fitted slope',sprintf('q=%g',q)); end; exportFig(f,pub,'FigS14_FiniteMean');
+report(45,100,'Aging asymptotic reference');
+% At fixed lag, 1-p0 is asymptotically U(N)/N times the sum of gap survivals.
+% For alpha=mu-1<1, U(N) scales as N^alpha/(C*Gamma(1+alpha)); entropy also contains a logarithmic factor.
+P=readtable(fullfile(root,'V7Theory','long_pooled_aging.csv')); m=1.8; alpha=m-1; [c,~]=coeff78(m,0,0,"zipf");
+j=struct('mu',m,'q',0,'family','zipf','cut',Inf); p=gapPMF(j,max(P.Ell)); psi=[1;1-cumsum(p)]; H=cumsum(psi);
+P.AsymptoticNonzero=P.N.^(alpha-1).*H(P.Ell)/(c*gamma(1+alpha));
+P.AsymptoticEntropy=P.AsymptoticNonzero.*(1-alpha).*log10(P.N);
+P.NonzeroRatio=(1-P.TheoryPzero)./P.AsymptoticNonzero; P.EntropyRatio=P.EntropyExpectedHistogram./P.AsymptoticEntropy;
+writetable(P,fullfile(folder,'aging_asymptotic.csv'));
+f=panel(1,2); nexttile; hold on; for l=[min(P.Ell) 22 850], z=P(P.Ell==l,:); if isempty(z),continue;end; plot(z.N,z.NonzeroRatio,'o-','DisplayName',sprintf('lag=%g',l));end; yline(1,':','HandleVisibility','off');set(gca,'XScale','log');axesLabel('N','Exact / leading term','(a) Nonzero probability'); nexttile;hold on; for l=[min(P.Ell) 22 850],z=P(P.Ell==l,:);if isempty(z),continue;end;plot(z.N,z.EntropyRatio,'o-','DisplayName',sprintf('lag=%g',l));end;yline(1,':','HandleVisibility','off');set(gca,'XScale','log');axesLabel('N','Exact / leading term','(b) Entropy');exportFig(f,pub,'FigS15_AgingLimit');
+report(55,100,'Targeted entropy bias simulations');
+% Compare plug-in entropy from event-started windows with the exact count distribution.
+% Independent draws with the same sample count provide a control for dependence between windows.
+ns=[2e5 5e5 1e6 2e6 5e6]; reps=20; if strcmp(mode,'pilot'),ns=[5000 20000];reps=3;end
+lags=[22 100 850]'; rows=[];
+for m=[1.6 1.8]
+    j=struct('mu',m,'q',0,'family','zipf','cut',Inf); [S,~,PM]=responsePMF(gapPMF(j,max(lags)),zeros(max(lags),1),max(lags));
+    for n=ns
+        for rep=1:reps
+            rng(master+300000+round(m*100)*1000+find(ns==n)*reps+rep,'twister'); j.N=n; [ev,~,~]=generate_v4(j); Y=zeros(n+1,1);Y(ev+1)=1;Y=cumsum(Y);
+            for l=lags'
+                t=ev(ev+l<=n); if isempty(t),continue;end
+                 d=Y(t+l+1)-Y(t+1); k=numel(d);
+                h=accumarray(d+1,1); obs=sum(ent(h/k));
+                p=PM(l+1,1:l+1)'; p=max(p,0); p=p(p>0); p=p/sum(p); edges=[0;cumsum(p)]; edges(end)=1;
+                edges=unique(edges); h=histcounts(rand(k,1),edges); independent=sum(ent(h/k));
+                rows(end+1,:)=[m n rep l k S(l+1) obs independent obs-S(l+1) independent-S(l+1)];
+            end
+        end
+        report(55+40*((m==1.8)*numel(ns)+find(ns==n))/(2*numel(ns)),100,'Entropy bias simulations');
+    end
+end
+Q=array2table(rows,'VariableNames',{'Mu','N','Replicate','Ell','Windows','Theory','RecordEntropy','IndependentEntropy','RecordResidual','IndependentResidual'});writetable(Q,fullfile(folder,'entropy_bias.csv'));
+[G,K]=findgroups(Q(:,{'Mu','N','Ell'}));K.ValidN=splitapply(@numel,Q.RecordResidual,G);K.MeanWindows=splitapply(@mean,Q.Windows,G);K.RecordBias=splitapply(@mean,Q.RecordResidual,G);K.IndependentBias=splitapply(@mean,Q.IndependentResidual,G);K.RecordSE=splitapply(@(v)std(v)/sqrt(numel(v)),Q.RecordResidual,G);K.IndependentSE=splitapply(@(v)std(v)/sqrt(numel(v)),Q.IndependentResidual,G);writetable(K,fullfile(folder,'entropy_bias_summary.csv'));
+f=panel(1,2);for m=[1.6 1.8],nexttile;hold on;for l=lags',z=K(K.Mu==m&K.Ell==l,:);h=errorbar(z.N,z.RecordBias,z.RecordSE,'o-','DisplayName',sprintf('Record, lag %g',l));errorbar(z.N,z.IndependentBias,z.IndependentSE,'s--','Color',h.Color,'DisplayName',sprintf('Independent, lag %g',l));end;set(gca,'XScale','log');yline(0,':','HandleVisibility','off');axesLabel('N','Entropy residual',sprintf('μ = %g',m));end;exportFig(f,pub,'FigS16_EntropyBias');
+M=readtable(fullfile(root,'Publication','figure_manifest.csv'),'TextType','string'); names=["FigS13_FiniteGridPrediction";"FigS14_FiniteMean";"FigS15_AgingLimit";"FigS16_EntropyBias"]; M=[M;table(names,repmat("Supplementary",4,1),names,'VariableNames',M.Properties.VariableNames)];writetable(M,fullfile(root,'Publication','figure_manifest.csv'));
+report(98,100,'V78 diagnostics complete');
+end
+
+function [C,D]=coeff78(m,q,b,fam)
+a=1+q;if strcmp(fam,'matched'),a=1;end
+z=hzV7(m,a); C=-gamma(1-m)/z; D=hzV7(m-1,a)/z-(a-1);
+if strcmp(fam,'matched')
+    x=(1:b-1)'; p=x.^(-m)/z; w=p.*exp(-q./x); w=w/sum(w)*sum(p); D=D+sum(x.*(w-p));
+end
+end
+
+function runAgingRefined79(root,mode,progress)
+% Use the exact pooled results from runV7 to test successive approximations to Method A entropy.
+T=readtable(fullfile(root,'V7Theory','long_pooled_aging.csv'));
+T=T(:,{'N','Ell','EntropyExpectedHistogram','MeanRecordEntropy','TheoryPzero','SE'});
+assert(all(T.N>T.Ell & T.Ell>=1));
+folder=fullfile(root,'AgingRefined'); mkdir(folder);
+fig=fullfile(folder,'Figures'); mkdir(fig);
+progress(0,'Preparing renewal probabilities');
+mu=1.8; alpha=mu-1; z=ar79_hz(mu); C=-gamma(-alpha)/z; D=ar79_hz(mu-1)/z;
+L=max(T.Ell); p=(1:L)'.^(-mu)/z; psi=[1;1-cumsum(p)];
+% P(t+1,k+1) stores the probability of k fresh renewals by time t.
+P=zeros(L+1,L+1); v=psi; f=[0;p];
+for k=0:L
+    P(:,k+1)=v;
+    if k<L, w=conv(v,f); v=w(1:L+1); end
+end
+assert(max(abs(sum(P,2)-1))<1e-8,'Fresh PMF mass check failed');
+% Calculate the limiting conditional count law given at least one event in the window.
+ells=unique(T.Ell); H=zeros(numel(ells),1); B=H;
+for i=1:numel(ells)
+    l=ells(i); w=psi(1:l); B(i)=sum(w);
+    r=P(l:-1:1,1:l)'*w/B(i);
+    assert(abs(sum(r)-1)<1e-8 && min(r)>=-1e-12,'Conditional mass check failed');
+    H(i)=ar79_entropy(r);
+end
+[ok,ix]=ismember(T.Ell,ells); assert(all(ok));
+T.ConditionalLimit=H(ix); T.K=B(ix)/(C*gamma(1+alpha));
+T.ExactNonzero=1-T.TheoryPzero;
+T.NonzeroLeading=T.K.*T.N.^(alpha-1);
+% Use M=N-l for the available start interval. The second term comes from the cumulative
+% renewal-mass expansion U(z)/(1-z), with no fitted coefficients.
+M=T.N-T.Ell; A=M.^alpha/(C*gamma(1+alpha));
+A2=-D/C^2*M.^(2*alpha-1)/gamma(2*alpha);
+T.NonzeroSecond=B(ix).*(A+A2)./(M+1);
+T.EntropyLeading=(1-alpha)*T.NonzeroLeading.*log10(T.N);
+T.EntropyExpanded=T.NonzeroLeading.*(-log10(T.NonzeroLeading)+1/log(10)+T.ConditionalLimit);
+T.EntropyBinary=ar79_binary(T.NonzeroLeading)+T.NonzeroLeading.*T.ConditionalLimit;
+T.EntropySecond=ar79_binary(T.NonzeroSecond)+T.NonzeroSecond.*T.ConditionalLimit;
+% The oracle substitutes the exact nonzero probability to isolate the conditional-law error.
+T.EntropyOracle=ar79_binary(T.ExactNonzero)+T.ExactNonzero.*T.ConditionalLimit;
+T.ConditionalExact=(T.EntropyExpectedHistogram-ar79_binary(T.ExactNonzero))./T.ExactNonzero;
+progress(.3,'Comparing predictions');
+writetable(T,fullfile(folder,'aging_predictions.csv'));
+models={'EntropyLeading','EntropyExpanded','EntropyBinary','EntropySecond','EntropyOracle'};
+labels={'Leading logarithmic term','Conditional expansion','Binary + leading mass','Binary + second-order mass','Exact-mass diagnostic'};
+ns=unique(T.N); rows={}; slopes={};
+for n=ns'
+    Q=T(T.N==n,:); grid=unique(floor(1.2.^(1:ceil(log(1000)/log(1.2))))); grid=grid(grid>=20 & grid<=1000);
+    fit=ismember(Q.Ell,grid); assert(nnz(fit)>=3);
+    x=log10(Q.Ell(fit)); b=polyfit(x,Q.EntropyExpectedHistogram(fit),1);
+    for j=1:numel(models)
+        y=Q.(models{j}); e=y-Q.EntropyExpectedHistogram; valid=isfinite(e);
+        rows(end+1,:)={n,models{j},nnz(valid),sqrt(mean(e(valid).^2)),mean(abs(e(valid)./Q.EntropyExpectedHistogram(valid))),mean(e(valid))}; %#ok<AGROW>
+        d=NaN; if all(isfinite(y(fit))), c=polyfit(x,y(fit),1); d=c(1); end
+        slopes(end+1,:)={n,models{j},b(1),d,d-b(1),nnz(fit)}; %#ok<AGROW>
+    end
+end
+R=cell2table(rows,'VariableNames',{'N','Model','ValidN','RMSE','MeanRelativeError','Bias'});
+W=cell2table(slopes,'VariableNames',{'N','Model','ExactSlope','PredictedSlope','Error','LagCount'});
+writetable(R,fullfile(folder,'prediction_summary.csv')); writetable(W,fullfile(folder,'slope_summary.csv'));
+writetable(table(ells,B,H,'VariableNames',{'Ell','SurvivalSum','ConditionalLimit'}),fullfile(folder,'conditional_limit.csv'));
+progress(.45,'Plotting entropy and slope comparisons');
+f=ar79_panel(); tiledlayout(2,2); nexttile; hold on;
+for l=[1 22 850], Q=T(T.Ell==l,:); if isempty(Q),continue;end; h=plot(Q.N,Q.EntropyExpectedHistogram,'o-','DisplayName',sprintf('Exact, ℓ=%d',l)); plot(Q.N,Q.EntropySecond,'--','Color',h.Color,'DisplayName',sprintf('Refined, ℓ=%d',l)); end
+ar79_lab('N','Entropy','(a) Parameter-free prediction');
+nexttile; hold on; for j=1:numel(models), Q=R(strcmp(R.Model,models{j}),:); plot(Q.N,Q.RMSE,'o-','DisplayName',labels{j}); end; ar79_lab('N','RMSE','(b) Entropy errors');
+nexttile; hold on; for j=1:numel(models), Q=W(strcmp(W.Model,models{j}),:); plot(Q.N,Q.PredictedSlope,'o-','DisplayName',labels{j}); end; Q=W(strcmp(W.Model,models{1}),:); plot(Q.N,Q.ExactSlope,'k--','DisplayName','Exact'); ar79_lab('N','Fitted slope','(c) Primary grid');
+nexttile; hold on; for l=[1 22 850], Q=T(T.Ell==l,:); if isempty(Q),continue;end; plot(Q.N,Q.ConditionalExact-Q.ConditionalLimit,'o-','DisplayName',sprintf('ℓ=%d',l)); end; yline(0,':','HandleVisibility','off'); ar79_lab('N','Conditional entropy error','(d) Conditional limit');
+ar79_export(f,fig,'AgingRefined_Entropy');
+progress(.75,'Plotting nonzero probability');
+f=ar79_panel(); tiledlayout(1,2); nexttile; hold on;
+for l=[1 22 850], Q=T(T.Ell==l,:); if isempty(Q),continue;end; h=plot(Q.N,Q.ExactNonzero./Q.NonzeroLeading,'o-','DisplayName',sprintf('Leading, ℓ=%d',l)); plot(Q.N,Q.ExactNonzero./Q.NonzeroSecond,'--','Color',h.Color,'DisplayName',sprintf('Second, ℓ=%d',l)); end; yline(1,':','HandleVisibility','off'); ar79_lab('N','Exact / predicted','(a) Nonzero probability');
+nexttile; hold on; for j=1:numel(models), Q=T(T.N==max(ns),:); semilogx(Q.Ell,Q.(models{j})./Q.EntropyExpectedHistogram,'o-','DisplayName',labels{j}); end; yline(1,':','HandleVisibility','off'); ar79_lab('Lag','Predicted / exact','(b) Longest record'); ar79_export(f,fig,'AgingRefined_Probability');
+progress(1,'Refined aging complete');
+end
+function z=ar79_hz(s)
+n=100000; a=n+1; z=sum((1:n).^(-s))+a^(1-s)/(s-1)+.5*a^(-s)+s/12*a^(-s-1)-s*(s+1)*(s+2)/720*a^(-s-3);
+end
+function h=ar79_entropy(p)
+p=p(p>0); h=-sum(p.*log10(p));
+end
+function h=ar79_binary(p)
+h=nan(size(p)); ok=p>0 & p<1; h(ok)=-p(ok).*log10(p(ok))-(1-p(ok)).*log1p(-p(ok))/log(10); h(p==0|p==1)=0;
+end
+function f=ar79_panel()
+f=figure('Visible','off','Color','w','Position',[140 140 1100 720]); set(f,'DefaultAxesFontName','Arial','DefaultAxesFontSize',14,'DefaultLineLineWidth',1.6);
+end
+function ar79_lab(x,y,t)
+xlabel(x,'FontSize',16); ylabel(y,'FontSize',16); title(t,'FontWeight','normal'); legend('Location','best','Interpreter','none','FontSize',10); box on;
+end
+function ar79_export(f,d,n)
+exportgraphics(f,fullfile(d,[n '.pdf']),'ContentType','vector'); exportgraphics(f,fullfile(d,[n '.jpg']),'Resolution',600); exportgraphics(f,fullfile(d,[n '.png']),'Resolution',600); savefig(f,fullfile(d,[n '.fig'])); close(f);
+end
+function ar79_closebar(w)
+if isgraphics(w),close(w);end
+end
+
+
+function runGeneral79(mode,parent,report)
+% Evaluate the pooled entropy approximations for both gap families from mu=1.6 through 4.
+assert(ismember(mode,{'pilot','full'}));
+mus=[1.6 1.7 1.8 1.9 2 2.1 2.5 3 4]; qs=[0 3 10 30]; ns=[2000 10000 200000 1000000];
+if strcmp(mode,'pilot'), mus=[1.8 2 2.5]; qs=[0 30]; ns=[2000 10000]; end
+x=unique(floor(1.2.^(1:ceil(log(1000)/log(1.2)))))'; x=unique([1;5;10;x(x>=20 & x<=1000);1000]); L=max(x);
+root=fullfile(parent,'AgingGeneralization'); mkdir(root);
+J=[]; for m=mus, for q=qs, for f=1:2, if q==0 && f==2,continue;end; J(end+1,:)=[m q f]; end,end,end
+R=cell(size(J,1),1); W=R; done=0; report(0,size(J,1)+1,'Starting aging calculations');
+useParallel=false; try, if license('test','Distrib_Computing_Toolbox'), if isempty(gcp('nocreate')),parpool('local',min(4,feature('numcores')));end;useParallel=true;end,catch,end
+if useParallel
+ dq=parallel.pool.DataQueue;afterEach(dq,@advance);
+ parfor i=1:size(J,1), [R{i},W{i}]=ag79_job(J(i,:),ns,x,L);send(dq,1);end
+else
+ for i=1:size(J,1),[R{i},W{i}]=ag79_job(J(i,:),ns,x,L);advance(1);end
+end
+T=vertcat(R{:}); S=vertcat(W{:});writetable(T,fullfile(root,'aging_predictions.csv'));writetable(S,fullfile(root,'slopes.csv'));
+[G,K]=findgroups(T(:,{'Mu','Q','Family','N'})); K.RMSELeading=splitapply(@ag79_rmse,T.Leading-T.Exact,G);K.RMSERefined=splitapply(@ag79_rmse,T.Refined-T.Exact,G);K.RMSEOracle=splitapply(@ag79_rmse,T.Oracle-T.Exact,G);K.ValidRefined=splitapply(@(v)sum(isfinite(v)),T.Refined,G);K.Total=splitapply(@numel,T.Exact,G);writetable(K,fullfile(root,'summary.csv'));
+for fam=1:2
+ f=figure('Visible','off','Color','w','Position',[140 140 1200 850]);tl=tiledlayout(2,2,'TileSpacing','compact','Padding','compact');
+ for q=[0 max(qs)]
+  nexttile;hold on;for m=mus,z=S(S.Mu==m&S.Q==q&S.Family==fam,:);if isempty(z)&&q==0,z=S(S.Mu==m&S.Q==0,:);end;if isempty(z),continue;end;h=semilogx(z.N,z.Exact,'o-','DisplayName',sprintf('μ=%g',m));semilogx(z.N,z.Refined,'--','Color',h.Color,'HandleVisibility','off');end;set(gca,'XScale','log');xlabel('N');ylabel('Fitted slope');title(sprintf('(%c) q=%g',char(97+(q~=0)),q)); if q==0, legendAxes=gca; legendHandles=findobj(legendAxes,'Type','line','HandleVisibility','on'); legendHandles=flipud(legendHandles(:)); end;
+ end
+ nexttile;hold on;for m=mus,z=K(K.Mu==m&K.Family==fam&K.Q==max(qs),:);loglog(z.N,z.RMSERefined,'o-','DisplayName',sprintf('μ=%g',m));end;set(gca,'XScale','log','YScale','log');xlabel('N');ylabel('Entropy RMSE');title(sprintf('(c) q=%g',max(qs)));
+ nexttile;hold on;for m=mus,z=T(T.Mu==m&T.Family==fam&T.Q==max(qs)&T.Ell==1,:);semilogx(z.N,z.ExactNonzero,'o-','DisplayName',sprintf('μ=%g',m));end;set(gca,'XScale','log');xlabel('N');ylabel('Nonzero probability, lag 1');title(sprintf('(d) q=%g',max(qs)));
+ lg=legend(legendAxes,legendHandles,'Orientation','horizontal','NumColumns',5,'Box','off','FontSize',11); lg.Layout.Tile='south';
+ set(findall(f,'Type','axes'),'FontName','Arial','FontSize',14);name=fullfile(root,sprintf('Family%d',fam));exportgraphics(f,[name '.jpg'],'Resolution',600);exportgraphics(f,[name '.png'],'Resolution',600);exportgraphics(f,[name '.pdf'],'ContentType','vector');savefig(f,[name '.fig']);close(f);
+end
+report(size(J,1)+1,size(J,1)+1,'Aging figures exported');
+ function advance(~),done=done+1;report(done,size(J,1)+1,'Aging distribution calculations');end
+end
+function [T,W]=ag79_job(j,ns,x,L)
+% Family 1 is the shifted law; family 2 changes only the body of the unshifted law.
+m=j(1);q=j(2);fam=j(3);a=1+q;if fam==2,a=1;end;z=ag79_hz(m,a);n=(1:max(ns))';p=(n+a-1).^(-m)/z;deltaMean=0;
+if fam==2,b=(1:31)';old=p(b);w=old.*exp(-q./b);p(b)=sum(old)*w/sum(w);deltaMean=sum(b.*(p(b)-old));end
+psi=[1;1-cumsum(p)];u=ag79_inverse(p);assert(min(u)>-1e-8);cu=cumsum(u);
+% Verify the cumulative FFT renewal mass against direct recursion at the first 64 times.
+v=zeros(65,1);v(1)=1;for t=1:64,v(t+1)=p(1:t)'*v(t:-1:1);end;assert(max(abs(cumsum(v)-cu(1:65)))<1e-8);
+P=zeros(L+1,L+1);v=psi(1:L+1);f=[0;p(1:L)];for k=0:L,P(:,k+1)=v;if k<L,w=conv(v,f);v=w(1:L+1);end,end;assert(max(abs(sum(P,2)-1))<1e-8);
+rows=[];sl=[];alpha=m-1; C=NaN;D=NaN;meanGap=NaN;
+if m<2,C=-gamma(1-m)/z;D=ag79_hz(m-1,a)/z-(a-1)+deltaMean;elseif m>2,meanGap=ag79_hz(m-1,a)/z-(a-1)+deltaMean;end
+for N=ns
+ r=zeros(numel(x),9);
+ for i=1:numel(x)
+  % At each finite lag, calculate the expected histogram and the limiting conditional entropy.
+  l=x(i);M=N-l;w=psi(1:l);B=sum(w);A=P(l:-1:1,1:l)';cond=A*w/B;hc=ag79_ent(cond);
+  h=zeros(l,1);for s=1:l,h(s)=(cu(M+1)*psi(s)-1+u(M+2:M+s+1)'*psi(s:-1:1))/(M+1);end
+  pk=[1-sum(h);A*h];assert(abs(sum(pk)-1)<1e-7 && min(pk)>-1e-8);e=sum(h);exact=ag79_ent(pk);lead=NaN;ref=NaN;ep=NaN;
+  if m<2
+   e1=B*M^alpha/(C*gamma(1+alpha))/(M+1);ep=B*(M^alpha/(C*gamma(1+alpha))-D*M^(2*alpha-1)/(C^2*gamma(2*alpha)))/(M+1);lead=ag79_entropyApprox(e1,hc);ref=ag79_entropyApprox(ep,hc);
+  elseif m==2
+   % At mu=2 the leading cumulative renewal mass is z*M/log(M).
+   ep=B*z/log(M);lead=ag79_entropyApprox(ep,hc);ref=lead;
+  else
+   ep=B/meanGap;lead=ag79_entropyApprox(ep,hc);ref=lead;
+  end
+  r(i,:)=[l exact lead ref ag79_entropyApprox(e,hc) e ep hc B];
+ end
+ rows=[rows;repmat([m q fam N],numel(x),1) r];fit=x>=20 & x<=850;sl=[sl;m q fam N ag79_slope(x(fit),r(fit,2)) ag79_slope(x(fit),r(fit,3)) ag79_slope(x(fit),r(fit,4))];
+end
+T=array2table(rows,'VariableNames',{'Mu','Q','Family','N','Ell','Exact','Leading','Refined','Oracle','ExactNonzero','PredictedNonzero','ConditionalLimit','SurvivalSum'});W=array2table(sl,'VariableNames',{'Mu','Q','Family','N','Exact','Leading','Refined'});
+end
+function u=ag79_inverse(p)
+N=numel(p)+1;u=1;while numel(u)<N,k=numel(u);n=min(2*k,N);m=2^nextpow2(n);U=fft(u(:),m,1);A=fft([1;-p(1:n-1)],m,1);v=real(ifft(A.*U,[],1));v(1:k)=0;v(n+1:end)=0;w=real(ifft(fft(v,m,1).*U,[],1));u=[u(:);-w(k+1:n)];end
+end
+function z=ag79_hz(s,a)
+n=100000;x=a+n;z=sum((a+(0:n-1)').^(-s))+x^(1-s)/(s-1)+.5*x^(-s)+s/12*x^(-s-1)-s*(s+1)*(s+2)/720*x^(-s-3);
+end
+function y=ag79_ent(p),p=p(p>0);y=-sum(p.*log10(p));end
+function y=ag79_entropyApprox(e,h),y=NaN;if e>=0&&e<=1,y=ag79_ent([e;1-e])+e*h;end,end
+function y=ag79_slope(x,v),y=NaN;if all(isfinite(v)),b=polyfit(log10(x),v,1);y=b(1);end,end
+function y=ag79_rmse(v),y=sqrt(mean(v.^2,'omitnan'));end
+function ag79_closebar(w),if isgraphics(w),close(w);end,end
+
+
+function runCritical79(mode,parent,report)
+% Resolve the crossover near mu=2 and test a transform approximation across both regimes.
+assert(ismember(mode,{'pilot','full'}));
+mus=[1.8 1.9 1.95 1.99 2 2.01 2.05 2.1 2.2]; qs=[0 3 10 30]; ns=[2000 10000 200000 1000000];
+if strcmp(mode,'pilot'), mus=[1.9 2 2.1]; qs=[0 30]; ns=[2000 10000]; end
+x=unique(floor(1.2.^(1:ceil(log(1000)/log(1.2)))))'; x=unique([1;5;10;x(x>=20 & x<=1000);1000]); L=max(x);
+root=fullfile(parent,'AgingCriticalCrossover'); mkdir(root);
+J=[]; for m=mus, for q=qs, for f=1:2, if q==0 && f==2,continue;end; J(end+1,:)=[m q f]; end,end,end
+R=cell(size(J,1),1); W=R; done=0; report(0,size(J,1)+1,'Starting aging calculations');
+useParallel=false; try, if license('test','Distrib_Computing_Toolbox'), if isempty(gcp('nocreate')),parpool('local',min(4,feature('numcores')));end;useParallel=true;end,catch,end
+if useParallel
+ dq=parallel.pool.DataQueue;afterEach(dq,@advance);
+ parfor i=1:size(J,1), [R{i},W{i}]=ac79_job(J(i,:),ns,x,L);send(dq,1);end
+else
+ for i=1:size(J,1),[R{i},W{i}]=ac79_job(J(i,:),ns,x,L);advance(1);end
+end
+T=vertcat(R{:}); S=vertcat(W{:});writetable(T,fullfile(root,'aging_predictions.csv'));writetable(S,fullfile(root,'slopes.csv'));
+[G,K]=findgroups(T(:,{'Mu','Q','Family','N'})); K.RMSELeading=splitapply(@ac79_rmse,T.Leading-T.Exact,G);K.RMSERefined=splitapply(@ac79_rmse,T.Refined-T.Exact,G);K.RMSEOracle=splitapply(@ac79_rmse,T.Oracle-T.Exact,G);K.ValidRefined=splitapply(@(v)sum(isfinite(v)),T.Refined,G);K.Total=splitapply(@numel,T.Exact,G);K.RMSEUniform=splitapply(@ac79_rmse,T.Uniform-T.Exact,G);K.RMSETransform=splitapply(@ac79_rmse,T.TransformReference-T.Exact,G);K.MaxUniformInversionChange=splitapply(@max,T.UniformInversionChange,G);K.MaxReferenceInversionChange=splitapply(@max,T.ReferenceInversionChange,G);K.ValidUniform=splitapply(@(v)sum(isfinite(v)),T.Uniform,G);K.ValidTransform=splitapply(@(v)sum(isfinite(v)),T.TransformReference,G);writetable(K,fullfile(root,'summary.csv'));
+for fam=1:2
+ f=figure('Visible','off','Color','w','Position',[140 140 1200 850]);tl=tiledlayout(2,2,'TileSpacing','compact','Padding','compact');
+ for q=[0 max(qs)]
+  nexttile;hold on;for m=mus,z=S(S.Mu==m&S.Q==q&S.Family==fam,:);if isempty(z)&&q==0,z=S(S.Mu==m&S.Q==0,:);end;if isempty(z),continue;end;h=semilogx(z.N,z.Exact,'o-','DisplayName',sprintf('μ=%g',m));semilogx(z.N,z.Uniform,'--','Color',h.Color,'HandleVisibility','off');end;set(gca,'XScale','log');xlabel('N');ylabel('Fitted slope');title(sprintf('(%c) q=%g',char(97+(q~=0)),q)); if q==0, legendAxes=gca; legendHandles=findobj(legendAxes,'Type','line','HandleVisibility','on'); legendHandles=flipud(legendHandles(:)); end;
+ end
+ nexttile;hold on;for m=mus,z=K(K.Mu==m&K.Family==fam&K.Q==max(qs),:);loglog(z.N,z.RMSEUniform,'o-','DisplayName',sprintf('μ=%g',m));end;set(gca,'XScale','log','YScale','log');xlabel('N');ylabel('Entropy RMSE');title(sprintf('(c) q=%g',max(qs)));
+ nexttile;hold on;for m=mus,z=T(T.Mu==m&T.Family==fam&T.Q==max(qs)&T.Ell==1,:);semilogx(z.N,z.ExactNonzero,'o-','DisplayName',sprintf('μ=%g',m));end;set(gca,'XScale','log');xlabel('N');ylabel('Nonzero probability, lag 1');title(sprintf('(d) q=%g',max(qs)));
+ lg=legend(legendAxes,legendHandles,'Orientation','horizontal','NumColumns',5,'Box','off','FontSize',11); lg.Layout.Tile='south';
+ set(findall(f,'Type','axes'),'FontName','Arial','FontSize',14);name=fullfile(root,sprintf('Family%d',fam));exportgraphics(f,[name '.jpg'],'Resolution',600);exportgraphics(f,[name '.png'],'Resolution',600);exportgraphics(f,[name '.pdf'],'ContentType','vector');savefig(f,[name '.fig']);close(f);
+end
+report(size(J,1)+1,size(J,1)+1,'Aging figures exported');
+ function advance(~),done=done+1;report(done,size(J,1)+1,'Aging distribution calculations');end
+end
+function [T,W]=ac79_job(j,ns,x,L)
+% Use the same law families and exact count calculation, now on the finer exponent grid near 2.
+m=j(1);q=j(2);fam=j(3);a=1+q;if fam==2,a=1;end;z=ac79_hz(m,a);n=(1:max(ns))';p=(n+a-1).^(-m)/z;deltaMean=0;
+if fam==2,b=(1:31)';old=p(b);w=old.*exp(-q./b);p(b)=sum(old)*w/sum(w);deltaMean=sum(b.*(p(b)-old));end
+psi=[1;1-cumsum(p)];u=ac79_inverse(p);assert(min(u)>-1e-8);cu=cumsum(u);
+% Compare the cumulative renewal mass against the independent short direct recursion.
+v=zeros(65,1);v(1)=1;for t=1:64,v(t+1)=p(1:t)'*v(t:-1:1);end;assert(max(abs(cumsum(v)-cu(1:65)))<1e-8);
+P=zeros(L+1,L+1);v=psi(1:L+1);f=[0;p(1:L)];for k=0:L,P(:,k+1)=v;if k<L,w=conv(v,f);v=w(1:L+1);end,end;assert(max(abs(sum(P,2)-1))<1e-8);
+rows=[];sl=[];alpha=m-1; C=NaN;D=NaN;meanGap=NaN;
+if m<2,C=-gamma(1-m)/z;D=ac79_hz(m-1,a)/z-(a-1)+deltaMean;elseif m>2,meanGap=ac79_hz(m-1,a)/z-(a-1)+deltaMean;end
+% Integrate the mixture representation on a logarithmic grid, with trapezoidal endpoint weights.
+y=linspace(-42,6,1025)'; t=exp(y); dy=y(2)-y(1);
+weights=dy*exp(m*y-a*t)/(gamma(m)*z); weights([1 end])=weights([1 end])/2;
+if fam==2, change=p(1:31)-old; else, change=zeros(31,1); end
+for N=ns
+ r=zeros(numel(x),18);
+ for i=1:numel(x)
+  l=x(i);M=N-l;w=psi(1:l);B=sum(w);A=P(l:-1:1,1:l)';cond=A*w/B;hc=ac79_ent(cond);
+  h=zeros(l,1);for s=1:l,h(s)=(cu(M+1)*psi(s)-1+u(M+2:M+s+1)'*psi(s:-1:1))/(M+1);end
+  pk=[1-sum(h);A*h];assert(abs(sum(pk)-1)<1e-7 && min(pk)>-1e-8);e=sum(h);exact=ac79_ent(pk);lead=NaN;ref=NaN;ep=NaN;
+  if m<2
+   e1=B*M^alpha/(C*gamma(1+alpha))/(M+1);ep=B*(M^alpha/(C*gamma(1+alpha))-D*M^(2*alpha-1)/(C^2*gamma(2*alpha)))/(M+1);lead=ac79_entropyApprox(e1,hc);ref=ac79_entropyApprox(ep,hc);
+  elseif m==2
+   % At the critical exponent, the leading renewal mass grows as z*M/log(M).
+   ep=B*z/log(M);lead=ac79_entropyApprox(ep,hc);ref=lead;
+  else
+   ep=B/meanGap;lead=ac79_entropyApprox(ep,hc);ref=lead;
+  end
+  % The uniform approximation linearizes 1-exp(-s) in the mixture transform, avoiding
+  % a separate power-law expansion in N^(mu-2) on either side of the transition.
+  [uc,ud]=ac79_invertMass(M,t,weights,change,deltaMean,18,18);
+  % Repeat inversion at higher order and record the relative change as a numerical convergence check.
+  [uc2,ud2]=ac79_invertMass(M,t,weights,change,deltaMean,24,24);
+  ec=B*uc2/(M+1); ed=B*ud2/(M+1);
+  r(i,:)=[l exact lead ref ac79_entropyApprox(e,hc) e ep hc B ...
+      ac79_entropyApprox(ec,hc) ac79_entropyApprox(ed,hc) ec ed ...
+      abs(uc2-uc)/max(abs(uc2),eps) abs(ud2-ud)/max(abs(ud2),eps) cu(M+1) uc2 ud2];
+ end
+ rows=[rows;repmat([m q fam N],numel(x),1) r];fit=x>=20 & x<=850;sl=[sl;m q fam N ac79_slope(x(fit),r(fit,2)) ac79_slope(x(fit),r(fit,3)) ac79_slope(x(fit),r(fit,4)) ac79_slope(x(fit),r(fit,10)) ac79_slope(x(fit),r(fit,11))];
+end
+T=array2table(rows,'VariableNames',{'Mu','Q','Family','N','Ell','Exact','Leading','Refined','Oracle','ExactNonzero','PredictedNonzero','ConditionalLimit','SurvivalSum','Uniform','TransformReference','UniformNonzero','TransformNonzero','UniformInversionChange','ReferenceInversionChange','ExactMass','UniformMass','TransformMass'});W=array2table(sl,'VariableNames',{'Mu','Q','Family','N','Exact','Leading','Refined','Uniform','TransformReference'});
+end
+function u=ac79_inverse(p)
+N=numel(p)+1;u=1;while numel(u)<N,k=numel(u);n=min(2*k,N);m=2^nextpow2(n);U=fft(u(:),m,1);A=fft([1;-p(1:n-1)],m,1);v=real(ifft(A.*U,[],1));v(1:k)=0;v(n+1:end)=0;w=real(ifft(fft(v,m,1).*U,[],1));u=[u(:);-w(k+1:n)];end
+end
+function z=ac79_hz(s,a)
+n=100000;x=a+n;z=sum((a+(0:n-1)').^(-s))+x^(1-s)/(s-1)+.5*x^(-s)+s/12*x^(-s-1)-s*(s+1)*(s+2)/720*x^(-s-3);
+end
+function y=ac79_ent(p),p=p(p>0);y=-sum(p.*log10(p));end
+function y=ac79_entropyApprox(e,h),y=NaN;if e>=0&&e<=1,y=ac79_ent([e;1-e])+e*h;end,end
+function y=ac79_slope(x,v),y=NaN;if all(isfinite(v)),b=polyfit(log10(x),v,1);y=b(1);end,end
+function y=ac79_rmse(v),y=sqrt(mean(v.^2,'omitnan'));end
+function ac79_closebar(w),if isgraphics(w),close(w);end,end
+
+function [uc,ud]=ac79_invertMass(M,t,w,change,deltaMean,n,k)
+% Invert the cumulative renewal mass at M+1/2 using Euler-accelerated Fourier inversion.
+% Return the linearized mixture approximation (uc) and the discrete-transform reference (ud).
+% The reference retains 1-exp(-s) and the full body correction.
+T=M+.5; A=22; j=0:n+k; s=(A/2+1i*pi*j)/T;
+a=zeros(size(s)); b=a; et=exp(-t); d=-expm1(-t);
+for i=1:numel(s)
+    si=s(i); v=-expm1(-si);
+    F1=si*sum(w./(d.*(d+si*et)))+si*deltaMean;
+    F2=v*sum(w./(d.*(d+v*et)))+sum(change.*(-expm1(-si*(1:31)')));
+    a(i)=real(1/(si*F1)); b(i)=real(1/(si*F2));
+end
+sg=(-1).^j; sg(1)=.5;
+pa=cumsum(sg.*a); pb=cumsum(sg.*b);
+ww=arrayfun(@(i)nchoosek(k,i),0:k)/2^k;
+uc=exp(A/2)/T*sum(ww.*pa(n+1:n+k+1));
+ud=exp(A/2)/T*sum(ww.*pb(n+1:n+k+1));
+end
+
+
+function publishAging79(root)
+% Copy the aging plots into Publication and add their entries to the manifest.
+map=agingMap79();
+pub=fullfile(root,'Publication');
+for i=1:size(map,1)
+    for ext={'.pdf','.jpg','.png','.fig'}
+        copyfile(fullfile(root,[map{i,1} ext{1}]),fullfile(pub,'Supplementary',[map{i,2} ext{1}]),'f');
+    end
+end
+M=readtable(fullfile(pub,'figure_manifest.csv'),'TextType','string');
+M=[M;table(string(map(:,1)),repmat("Supplementary",size(map,1),1),string(map(:,2)),'VariableNames',M.Properties.VariableNames)];
+writetable(M,fullfile(pub,'figure_manifest.csv'));
+end
+
+function map=publicationMap79()
+% Each row maps an original diagnostic basename to a publication section and basename.
+items={
+    'Fig14_CentralResult';
+    'Main';
+    'Fig01_CentralResult';
+    'Fig01_Entropy';
+    'Main';
+    'Fig02_Entropy';
+    'Fig02_Sampling';
+    'Main';
+    'Fig03_Sampling';
+    'Fig15_FitSensitivity';
+    'Main';
+    'Fig05_FitSensitivity';
+    'Fig08_DiffusionRules';
+    'Main';
+    'Fig07_DiffusionRules';
+    'Fig03_Distributions';
+    'Supplementary';
+    'FigS01_Distributions';
+    'Fig04_MatchedTail';
+    'Supplementary';
+    'FigS02_MatchedTail';
+    'Fig09_ExactTheory';
+    'Supplementary';
+    'FigS03_ExactTheory';
+    'Fig10_TheoryValidation';
+    'Supplementary';
+    'FigS04_TheoryValidation';
+    'Fig16_JointRobustness';
+    'Supplementary';
+    'FigS05_JointRobustness';
+    'Fig05_Convergence';
+    'Supplementary';
+    'FigS06_Convergence';
+    'Fig07_ZeroEntropy';
+    'Supplementary';
+    'FigS07_ZeroEntropy';
+    'Supp01_Diagnostics';
+    'Supplementary';
+    'FigS08_Diagnostics';
+    'Fig06_Aging';
+    'Main';
+    'Fig06_Aging';
+    'Fig13_PooledAging';
+    'Supplementary';
+    'FigS09_PooledAging';
+};
+map=reshape(items,3,[]).';
+end
+
+function map=agingMap79()
+% Each row maps an aging-stage export to its supplementary publication name.
+items={
+    'AgingRefined/Figures/AgingRefined_Entropy';
+    'FigS17_AgingRefinedEntropy';
+    'AgingRefined/Figures/AgingRefined_Probability';
+    'FigS18_AgingRefinedProbability';
+    'AgingGeneralization/Family1';
+    'FigS19_AgingGeneralizationShifted';
+    'AgingGeneralization/Family2';
+    'FigS20_AgingGeneralizationMatched';
+    'AgingCriticalCrossover/Family1';
+    'FigS21_CriticalCrossoverShifted';
+    'AgingCriticalCrossover/Family2';
+    'FigS22_CriticalCrossoverMatched';
+};
+map=reshape(items,2,[]).';
+end
+
+function validatePublicationMaps79()
+% Check map dimensions, destinations and uniqueness before launching the long run.
+A=publicationMap79(); B=agingMap79();
+assert(isequal(size(A),[15 3]),'Invalid original figure map');
+assert(isequal(size(B),[6 2]),'Invalid aging figure map');
+assert(all(ismember(A(:,2),{'Main','Supplementary'})),'Invalid publication section');
+assert(numel(unique([A(:,3);B(:,2)]))==21,'Duplicate publication figure names');
+end
+
+function validatePublicationExports79(root)
+% Require all 28 publication figures in PDF, JPG, PNG and FIG formats before zipping.
+pub=fullfile(root,'Publication');
+M=readtable(fullfile(pub,'figure_manifest.csv'),'TextType','string');
+assert(height(M)==28,'Expected 28 computational publication figures, found %d',height(M));
+assert(numel(unique(M.PublicationName))==28,'Duplicate publication figure names');
+assert(nnz(M.Section=="Main")==7 && nnz(M.Section=="Supplementary")==21,'Unexpected publication section counts');
+for i=1:height(M)
+    for ext={'.pdf','.jpg','.png','.fig'}
+        path=fullfile(pub,char(M.Section(i)),[char(M.PublicationName(i)) ext{1}]);
+        assert(isfile(path),'Missing publication export: %s',path);
+        info=dir(path);
+        assert(info.bytes>0,'Empty publication export: %s',path);
+    end
+end
+end
+
+function collectManuscriptFigures(root)
+% Copy the 24 computational figures in the manuscript order (Fig01-Fig08 and FigS01-FigS17).
+% FigS12 is previously published artwork and is intentionally absent.
+map={
+    'Main','Fig01_CentralResult','Fig01';
+    'Main','Fig03_Sampling','Fig02';
+    'Main','Fig04_Sensitivity','Fig03';
+    'Main','Fig06_Aging','Fig04';
+    'Supplementary','FigS17_AgingRefinedEntropy','Fig05';
+    'Supplementary','FigS19_AgingGeneralizationShifted','Fig06';
+    'Supplementary','FigS21_CriticalCrossoverShifted','Fig07';
+    'Main','Fig07_DiffusionRules','Fig08';
+    'Main','Fig02_Entropy','FigS01';
+    'Main','Fig05_FitSensitivity','FigS02';
+    'Supplementary','FigS01_Distributions','FigS03';
+    'Supplementary','FigS02_MatchedTail','FigS04';
+    'Supplementary','FigS03_ExactTheory','FigS05';
+    'Supplementary','FigS04_TheoryValidation','FigS06';
+    'Supplementary','FigS05_JointRobustness','FigS07';
+    'Supplementary','FigS06_Convergence','FigS08';
+    'Supplementary','FigS07_ZeroEntropy','FigS09';
+    'Supplementary','FigS08_Diagnostics','FigS10';
+    'Supplementary','FigS09_PooledAging','FigS11';
+    'Supplementary','FigS11_LongPooledAging','FigS13';
+    'Supplementary','FigS14_FiniteMean','FigS14';
+    'Supplementary','FigS16_EntropyBias','FigS15';
+    'Supplementary','FigS20_AgingGeneralizationMatched','FigS16';
+    'Supplementary','FigS22_CriticalCrossoverMatched','FigS17';
+    };
+assert(isequal(size(map),[24 3]));
+out=fullfile(root,'ManuscriptFigures'); mkdir(out);
+for i=1:size(map,1)
+    for ext={'.pdf','.jpg','.png','.fig'}
+        src=fullfile(root,'Publication',map{i,1},[map{i,2} ext{1}]);
+        assert(isfile(src),'Missing manuscript figure: %s',src);
+        copyfile(src,fullfile(out,[map{i,3} ext{1}]),'f');
+    end
+end
+writetable(cell2table(map,'VariableNames',{'OriginalSection','OriginalName','ManuscriptFigure'}),fullfile(out,'figure_manifest.csv'));
 end
